@@ -38,6 +38,7 @@ func _process(delta: float) -> void:
 func _init_runtime() -> void:
 	if _ecs_manager == null:
 		_ecs_manager = ECSManager.new()
+	_ecs_manager.set_world(self)
 	if _system_runner == null:
 		_system_runner = ECSSystemRunner.new()
 	if _system_scheduler == null:

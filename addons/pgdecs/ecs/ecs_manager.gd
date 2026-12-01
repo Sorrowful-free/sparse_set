@@ -10,8 +10,15 @@ class _ArchetypeCacheEntry extends RefCounted:
 var _entity_ids_pool: ECSEntityIdsPool = ECSEntityIdsPool.new()
 
 var _components: Dictionary[int, ECSComponentBaseArray] = {}
+var _component_types: Dictionary[int, ECSComponent.Type] = {}
+var _component_node_lifecycles: Dictionary[int, ECSNodeLifecycle] = {}
 ## Marker component ids: membership only in archetype bitmask, no SoA storage.
 var _tags: Dictionary[int, bool] = {}
+var _world: Node = null
+var _lifecycle_hook_depth: int = 0
+var _reset_in_progress: bool = false
+var _archetype_lifecycle_cache: Dictionary[int, bool] = {}
+var _destroy_lifecycle_seen: Dictionary[int, bool] = {}
 var _archetype_registry: Array[ECSArchetype] = []
 ## Компактный список без null-слотов (для query cache и GC).
 var _registered_archetypes: Array[ECSArchetype] = []
@@ -64,6 +71,140 @@ func _scratch_enter(context: String) -> void:
 func _scratch_leave() -> void:
 	if _debug_scratch_guard:
 		_scratch_depth -= 1
+
+## Optional backreference для lifecycle context. Standalone manager может не иметь world.
+func set_world(world_node: Node) -> void:
+	_world = world_node
+
+func get_world() -> Node:
+	return _world
+
+func _reject_structural_in_lifecycle(method_name: String) -> bool:
+	if _lifecycle_hook_depth == 0:
+		return false
+	push_error(
+		"ECSManager: structural mutation '%s' is not allowed inside a node lifecycle hook" % method_name
+	)
+	return true
+
+func get_node_lifecycle(component_id: int) -> ECSNodeLifecycle:
+	return _component_node_lifecycles.get(component_id, null)
+
+func has_node_lifecycle(component_id: int) -> bool:
+	return _component_node_lifecycles.has(component_id)
+
+func _make_node_lifecycle_context(
+	entity_id: int,
+	component_id: int,
+	reason: ECSNodeLifecycleContext.Reason
+) -> ECSNodeLifecycleContext:
+	var ctx: ECSNodeLifecycleContext = ECSNodeLifecycleContext.new()
+	ctx.ecs = self
+	ctx.world = _world
+	ctx.entity_id = entity_id
+	ctx.component_id = component_id
+	ctx.storage_type = _component_types.get(component_id, ECSComponent.Type.NODE)
+	ctx.reason = reason
+	return ctx
+
+func _get_component_value_from_array(
+	component: ECSComponentBaseArray,
+	entity_id: int
+) -> Variant:
+	if component == null or not component.has_method("get_component"):
+		return null
+	return component.call("get_component", entity_id)
+
+func _set_component_value_in_array(
+	component: ECSComponentBaseArray,
+	entity_id: int,
+	value: Variant
+) -> void:
+	if component == null or not component.has_method("set_component"):
+		return
+	component.call("set_component", entity_id, value)
+
+## Additive untyped accessor для resolver lifecycle и tooling. Typed generated arrays
+## остаются основным hot-path API; этот метод использует dynamic dispatch.
+func get_component_value(entity_id: int, component_id: int) -> Variant:
+	return _get_component_value_from_array(get_component_array(component_id), entity_id)
+
+func _coerce_initial_node_value(value: Variant, component_id: int) -> Node:
+	if value == null:
+		return null
+	if value is Node:
+		return value as Node
+	push_error(
+		"ECSManager: initial value for managed node component %d must be Node or null" % component_id
+	)
+	return null
+
+func _invoke_node_on_create(
+	entity_id: int,
+	component_id: int,
+	initial_value: Node,
+	reason: ECSNodeLifecycleContext.Reason
+) -> void:
+	var lifecycle: ECSNodeLifecycle = _component_node_lifecycles.get(component_id, null)
+	if lifecycle == null:
+		return
+	var ctx: ECSNodeLifecycleContext = _make_node_lifecycle_context(
+		entity_id, component_id, reason
+	)
+	_lifecycle_hook_depth += 1
+	var result: Node = lifecycle.on_create(ctx, initial_value)
+	_lifecycle_hook_depth -= 1
+	_set_component_value_in_array(_components.get(component_id, null), entity_id, result)
+
+func _invoke_node_on_destroy(
+	entity_id: int,
+	component_id: int,
+	value: Node,
+	reason: ECSNodeLifecycleContext.Reason
+) -> void:
+	var lifecycle: ECSNodeLifecycle = _component_node_lifecycles.get(component_id, null)
+	if lifecycle == null:
+		return
+	var ctx: ECSNodeLifecycleContext = _make_node_lifecycle_context(
+		entity_id, component_id, reason
+	)
+	_lifecycle_hook_depth += 1
+	lifecycle.on_destroy(ctx, value)
+	_lifecycle_hook_depth -= 1
+
+func _destroy_reason() -> ECSNodeLifecycleContext.Reason:
+	if _reset_in_progress:
+		return ECSNodeLifecycleContext.Reason.RESET
+	return ECSNodeLifecycleContext.Reason.ENTITY_DESTROY
+
+func _invoke_destroy_hooks_for_entity(
+	entity_id: int,
+	component_ids: PackedInt64Array
+) -> void:
+	var managed_ids: Array[int] = []
+	var captured_values: Array[Node] = []
+	for component_id in component_ids:
+		if is_tag(component_id) or not _component_node_lifecycles.has(component_id):
+			continue
+		var component: ECSComponentBaseArray = _components.get(component_id, null)
+		managed_ids.append(component_id)
+		captured_values.append(_get_component_value_from_array(component, entity_id) as Node)
+	var reason: ECSNodeLifecycleContext.Reason = _destroy_reason()
+	for i in range(managed_ids.size()):
+		_invoke_node_on_destroy(entity_id, managed_ids[i], captured_values[i], reason)
+
+func _archetype_id_has_node_lifecycle(archetype_id: int) -> bool:
+	if _archetype_lifecycle_cache.has(archetype_id):
+		return _archetype_lifecycle_cache[archetype_id]
+	var result: bool = false
+	var archetype: ECSArchetype = _get_archetype(archetype_id)
+	if archetype != null:
+		for component_id in archetype._component_ids:
+			if _component_node_lifecycles.has(component_id):
+				result = true
+				break
+	_archetype_lifecycle_cache[archetype_id] = result
+	return result
 
 func _get_archetype(archetype_id: int) -> ECSArchetype:
 	if archetype_id < 0 || archetype_id >= _archetype_registry.size():
@@ -370,18 +511,30 @@ func _ensure_entity_mapping_capacity(entity_index: int) -> void:
 	if entity_index >= _entities_to_archetypes.size():
 		_entities_to_archetypes.resize(entity_index + 1)
 
-func register_component(component_id: int, component_type: ECSComponent.Type) -> void:
+func register_component(
+	component_id: int,
+	component_type: ECSComponent.Type,
+	node_lifecycle: ECSNodeLifecycle = null
+) -> void:
 	if _components.has(component_id):
 		push_error("ECSManager: component %d already registered" % component_id)
 		return
 	if _tags.has(component_id):
 		push_error("ECSManager: id %d already registered as tag" % component_id)
 		return
+	if node_lifecycle != null and not ECSComponent.is_node_storage_type(component_type):
+		push_error(
+			"ECSManager: node lifecycle for component %d requires a Node-derived storage type" % component_id
+		)
+		return
 	var component: ECSComponentBaseArray = ECSComponentFactory.create_component(component_type)
 	if component == null:
 		push_error("ECSManager: unknown component type for id %d" % component_id)
 		return
 	_components[component_id] = component
+	_component_types[component_id] = component_type
+	if node_lifecycle != null:
+		_component_node_lifecycles[component_id] = node_lifecycle
 
 func register_tag(tag_id: int) -> void:
 	if _tags.has(tag_id):
@@ -421,6 +574,8 @@ func get_component_array(component_id: int) -> ECSComponentBaseArray:
 	return _components.get(component_id, null)
 
 func create_entity_packed(component_ids: PackedInt64Array) -> int:
+	if _reject_structural_in_lifecycle("create_entity_packed"):
+		return 0
 	var normalized_ids: PackedInt64Array = _ensure_normalized_component_ids(component_ids)
 	if normalized_ids.is_empty():
 		push_error("ECSManager: empty component set in create_entity")
@@ -441,6 +596,16 @@ func create_entity_packed(component_ids: PackedInt64Array) -> int:
 			continue
 		var component: ECSComponentBaseArray = _components[component_id]
 		component.add_entity(entity_id)
+	if _archetype_id_has_node_lifecycle(archetype_id):
+		for component_id in archetype._component_ids:
+			if is_tag(component_id):
+				continue
+			_invoke_node_on_create(
+				entity_id,
+				component_id,
+				null,
+				ECSNodeLifecycleContext.Reason.ENTITY_CREATE
+			)
 	return entity_id
 
 ## Внешний API: Array[int], PackedInt64Array создаётся внутри.
@@ -448,6 +613,8 @@ func create_entity(component_ids: Array[int]) -> int:
 	return create_entity_packed(_packed_from_array(component_ids))
 
 func create_entities_packed(count: int, component_ids: PackedInt64Array) -> PackedInt64Array:
+	if _reject_structural_in_lifecycle("create_entities_packed"):
+		return PackedInt64Array()
 	if count <= 0:
 		return PackedInt64Array()
 	var normalized_ids: PackedInt64Array = _ensure_normalized_component_ids(component_ids)
@@ -474,6 +641,17 @@ func create_entities_packed(count: int, component_ids: PackedInt64Array) -> Pack
 			continue
 		var component: ECSComponentBaseArray = _components[component_id]
 		component.add_entities_batch(entity_ids)
+	if _archetype_id_has_node_lifecycle(archetype_id):
+		for entity_id in entity_ids:
+			for component_id in archetype._component_ids:
+				if is_tag(component_id):
+					continue
+				_invoke_node_on_create(
+					entity_id,
+					component_id,
+					null,
+					ECSNodeLifecycleContext.Reason.ENTITY_CREATE
+				)
 	return entity_ids
 
 ## Внешний API: Array[int], PackedInt64Array создаётся внутри.
@@ -481,6 +659,8 @@ func create_entities(count: int, component_ids: Array[int]) -> PackedInt64Array:
 	return create_entities_packed(count, _packed_from_array(component_ids))
 
 func destroy_entity(entity_id: int) -> void:
+	if _reject_structural_in_lifecycle("destroy_entity"):
+		return
 	if !is_alive(entity_id):
 		return
 	var entity_index: int = _entity_index(entity_id)
@@ -496,6 +676,10 @@ func destroy_entity(entity_id: int) -> void:
 		component_ids_to_clear = archetype._component_ids
 	else:
 		component_ids_to_clear = PackedInt64Array(_components.keys())
+	if not _component_node_lifecycles.is_empty() and (
+		archetype == null or _archetype_id_has_node_lifecycle(archetype_id)
+	):
+		_invoke_destroy_hooks_for_entity(entity_id, component_ids_to_clear)
 	for component_id in component_ids_to_clear:
 		if is_tag(component_id):
 			continue
@@ -507,10 +691,13 @@ func destroy_entity(entity_id: int) -> void:
 	_note_archetype_gc_work(archetype_id, archetype_chunk_removed)
 
 func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
+	if _reject_structural_in_lifecycle("destroy_entities_packed"):
+		return
 	if entity_ids.is_empty():
 		return
 	_scratch_enter("destroy_entities_packed")
 	_destroy_touched_ids.clear()
+	_destroy_lifecycle_seen.clear()
 	var scratch_count: int = 0
 	var first_archetype_id: int = -1
 	var buckets_mode: bool = false
@@ -524,6 +711,10 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		var archetype_id: int = _entities_to_archetypes[entity_index]
 		if archetype_id < 0:
 			continue
+		if _archetype_id_has_node_lifecycle(archetype_id):
+			if _destroy_lifecycle_seen.has(entity_id):
+				continue
+			_destroy_lifecycle_seen[entity_id] = true
 		if !buckets_mode:
 			if first_archetype_id < 0:
 				first_archetype_id = archetype_id
@@ -540,11 +731,13 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		else:
 			_destroy_bucket_append(archetype_id, entity_id)
 	if scratch_count == 0 && _destroy_touched_ids.is_empty():
+		_destroy_lifecycle_seen.clear()
 		_scratch_leave()
 		return
 	if !buckets_mode:
 		_destroy_entity_scratch.resize(scratch_count)
 		_destroy_archetype_batch(first_archetype_id, _destroy_entity_scratch)
+		_destroy_lifecycle_seen.clear()
 		_scratch_leave()
 		return
 	for archetype_id in _destroy_touched_ids:
@@ -552,6 +745,7 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		_destroy_archetype_batch(archetype_id, batch)
 		batch.clear()
 	_destroy_touched_ids.clear()
+	_destroy_lifecycle_seen.clear()
 	_scratch_leave()
 
 func _destroy_bucket_append(archetype_id: int, entity_id: int) -> void:
@@ -579,7 +773,10 @@ func _destroy_archetype_batch(archetype_id: int, batch: PackedInt64Array) -> voi
 		return
 	var archetype: ECSArchetype = _get_archetype(archetype_id)
 	if archetype == null:
+		var all_component_ids: PackedInt64Array = PackedInt64Array(_components.keys())
 		for entity_id in batch:
+			if not _component_node_lifecycles.is_empty():
+				_invoke_destroy_hooks_for_entity(entity_id, all_component_ids)
 			for component_id in _components:
 				var component: ECSComponentBaseArray = _components[component_id]
 				component.remove_entity(entity_id)
@@ -587,6 +784,10 @@ func _destroy_archetype_batch(archetype_id: int, batch: PackedInt64Array) -> voi
 			_entities_to_archetypes[_entity_index(entity_id)] = -1
 		return
 	var archetype_chunk_removed: bool = archetype.remove_entities_batch(batch)
+	var invoke_lifecycle_hooks: bool = _archetype_id_has_node_lifecycle(archetype_id)
+	if invoke_lifecycle_hooks:
+		for entity_id in batch:
+			_invoke_destroy_hooks_for_entity(entity_id, archetype._component_ids)
 	for component_id in archetype._component_ids:
 		if is_tag(component_id):
 			continue
@@ -630,6 +831,8 @@ func is_schema_registered() -> bool:
 	return not _components.is_empty() or not _tags.is_empty()
 
 func reset() -> void:
+	if _reject_structural_in_lifecycle("reset"):
+		return
 	var to_destroy: PackedInt64Array = PackedInt64Array()
 	for archetype in _registered_archetypes:
 		archetype.for_each_chunk_index(func(chunk_index: int) -> void:
@@ -642,7 +845,9 @@ func reset() -> void:
 				to_destroy.append(dense[i])
 		)
 	if !to_destroy.is_empty():
+		_reset_in_progress = true
 		destroy_entities_packed(to_destroy)
+		_reset_in_progress = false
 	for component: ECSComponentBaseArray in _components.values():
 		component.clear()
 	_archetype_registry.clear()
@@ -653,6 +858,8 @@ func reset() -> void:
 	_remove_transition_cache.clear()
 	_entities_to_archetypes = PackedInt64Array()
 	_entity_ids_pool = ECSEntityIdsPool.new()
+	_archetype_lifecycle_cache.clear()
+	_destroy_lifecycle_seen.clear()
 	_pending_archetype_gc = false
 	_gc_empty_archetype_candidates.clear()
 	_gc_component_chunks_dirty = false
@@ -681,7 +888,13 @@ func has_component(entity_id: int, component_id: int) -> bool:
 		return false
 	return archetype.get_bitmask().bit_test(component_id)
 
-func add_component(entity_id: int, component_id: int) -> void:
+func add_component(
+	entity_id: int,
+	component_id: int,
+	initial_value: Variant = null
+) -> void:
+	if _reject_structural_in_lifecycle("add_component"):
+		return
 	if !is_alive(entity_id):
 		return
 	if has_component(entity_id, component_id):
@@ -689,6 +902,10 @@ func add_component(entity_id: int, component_id: int) -> void:
 	if !_is_registered_id(component_id):
 		push_error("ECSManager: unregistered component %d in add_component" % component_id)
 		return
+	var lifecycle: ECSNodeLifecycle = _component_node_lifecycles.get(component_id, null)
+	var initial_node: Node = null
+	if lifecycle != null:
+		initial_node = _coerce_initial_node_value(initial_value, component_id)
 	var old_archetype: ECSArchetype = get_entity_archetype(entity_id)
 	if old_archetype == null:
 		return
@@ -702,13 +919,30 @@ func add_component(entity_id: int, component_id: int) -> void:
 	if !is_tag(component_id):
 		var component: ECSComponentBaseArray = _components[component_id]
 		component.add_entity(entity_id)
+		if lifecycle != null:
+			_invoke_node_on_create(
+				entity_id,
+				component_id,
+				initial_node,
+				ECSNodeLifecycleContext.Reason.COMPONENT_ADD
+			)
+		elif initial_value != null:
+			_set_component_value_in_array(component, entity_id, initial_value)
 	_note_archetype_gc_work(old_archetype_id, archetype_chunk_removed)
 
 func remove_component(entity_id: int, component_id: int) -> void:
+	if _reject_structural_in_lifecycle("remove_component"):
+		return
 	if !is_alive(entity_id):
 		return
 	if !has_component(entity_id, component_id):
 		return
+	var lifecycle: ECSNodeLifecycle = _component_node_lifecycles.get(component_id, null)
+	var captured_value: Node = null
+	if lifecycle != null:
+		captured_value = _get_component_value_from_array(
+			_components.get(component_id, null), entity_id
+		) as Node
 	var old_archetype: ECSArchetype = get_entity_archetype(entity_id)
 	if old_archetype == null:
 		return
@@ -724,5 +958,12 @@ func remove_component(entity_id: int, component_id: int) -> void:
 	_entities_to_archetypes[entity_index] = new_archetype_id
 	if !is_tag(component_id):
 		var component: ECSComponentBaseArray = _components[component_id]
+		if lifecycle != null:
+			_invoke_node_on_destroy(
+				entity_id,
+				component_id,
+				captured_value,
+				ECSNodeLifecycleContext.Reason.COMPONENT_REMOVE
+			)
 		component.remove_entity(entity_id)
 	_note_archetype_gc_work(old_archetype_id, archetype_chunk_removed)

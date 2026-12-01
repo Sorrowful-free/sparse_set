@@ -107,6 +107,36 @@ enum Type {
 	TIMER,
 }
 
+## Центральная metadata первой версии Node lifecycle: значения этих storage types
+## являются Node или наследниками Node. Resource/RefCounted/Object lifecycle сюда не входит.
+static func is_node_storage_type(component_type: Type) -> bool:
+	return component_type in [
+		Type.NODE,
+		Type.NODE2D,
+		Type.NODE3D,
+		Type.ANIMATION_PLAYER,
+		Type.ANIMATION_TREE,
+		Type.MESH_INSTANCE_2D,
+		Type.MESH_INSTANCE_3D,
+		Type.MULTI_MESH_INSTANCE_2D,
+		Type.MULTI_MESH_INSTANCE_3D,
+		Type.RIGID_BODY_2D,
+		Type.RIGID_BODY_3D,
+		Type.CHARACTER_BODY_2D,
+		Type.CHARACTER_BODY_3D,
+		Type.STATIC_BODY_2D,
+		Type.STATIC_BODY_3D,
+		Type.AREA_2D,
+		Type.AREA_3D,
+		Type.COLLISION_SHAPE_2D,
+		Type.COLLISION_SHAPE_3D,
+		Type.COLLISION_POLYGON_2D,
+		Type.COLLISION_POLYGON_3D,
+		Type.NAVIGATION_AGENT_2D,
+		Type.NAVIGATION_AGENT_3D,
+		Type.TIMER,
+	]
+
 ## snake_case-слаг для папок/файлов сгенерированных компонентов.
 ## Граница слова — только camelCase (нижний→верхний); цифры остаются в слове:
 ## "PackedVector4" → "packed_vector4", "Node2D" → "node2d", "StringName" → "string_name".

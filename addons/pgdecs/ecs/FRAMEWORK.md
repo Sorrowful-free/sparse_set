@@ -170,10 +170,15 @@ ECSEntityIdsUtils.chunk_index_from_handle(handle)
 ### Регистрация
 
 ```gdscript
+# Полный gameplay pipeline: profile + ECSComponentRegistryStrategy (composition root).
+# Низкоуровневый вариант для тестов/bootstrap:
 ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
+ecs.register_component(VISUAL_ROOT_ID, ECSComponent.Type.NODE2D, visual_root_lifecycle)
 ```
 
 Типы хранилищ — enum `ECSComponent.Type` (`PACKED_*`, строгие value/reference через `Array[T]`, generic `OBJECT`). Список генерируемых классов: [`editor/ecs_code_gen.gd`](editor/ecs_code_gen.gd); полная таблица — [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md).
+
+Опциональный третий параметр `node_lifecycle` допустим только для Node-derived storage types. Он регистрирует synchronous ownership/resolution contract конкретного component id; generated storage classes не меняются. Нормальный путь — вернуть такие adapters из `ECSComponentRegistryStrategy.get_node_lifecycles()`, чтобы profile/strategy оставались composition root и владели wiring pools/dependencies.
 
 ### Два уровня API
 
@@ -195,7 +200,7 @@ chunk.get_value_at_slot(slot)
 - Value-типы через `Array[T]` — `BOOL`, `INT`, `FLOAT`, `AABB`, `RECT2`, `BASIS`, `PLANE`, `TRANSFORM2D`/`TRANSFORM3D`, `QUATERNION`, `VECTOR2`/`VECTOR3`/`VECTOR4`, `VECTOR2I`/`VECTOR3I`/`VECTOR4I`, `COLOR`, `STRINGNAME`, `STRING`, `NODEPATH`, `RID`.
 - У части типов есть и packed, и `Array[T]` вариант (`PACKED_VECTOR2` ↔ `VECTOR2`, `PACKED_COLOR` ↔ `COLOR`, `PACKED_STRING` ↔ `STRING`, `PACKED_INT32` ↔ `INT`, …). Для горячих данных — `PACKED_*`; строки-пулы — `int` id снаружи ECS.
 - Reference-типы напрямую в ECS — `OBJECT`, `NODE`, `NODE2D`, `NODE3D`, `RESOURCE`, `PACKED_SCENE`, `REF_COUNTED` (буфер `Array[T]`, default `null`); значения по ссылке, для копии — `duplicate(true)`.
-- `Node` / `Resource` со сложным lifecycle — reference-компонент (`NODE2D` / `NODE`) + Resource-**сервис** (пул/фабрика). Подробнее: [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md).
+- `Node` с простым synchronous ownership — Node lifecycle hook на registered component id. `Node`/`Resource` со сложным или asynchronous lifecycle — reference-компонент (`NODE2D` / `NODE`) + Resource-**сервис** (пул/фабрика) + intent pipeline. Подробнее: [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md).
 
 ### Tags (marker-компоненты)
 
@@ -240,13 +245,15 @@ create_entities / create_entities_packed
 destroy_entity / destroy_entities_packed
 
 # Компоненты
-register_component(id, ECSComponent.Type)
+register_component(id, ECSComponent.Type, node_lifecycle = null)
 register_tag(id)
 is_tag(component_id) -> bool
 has_component(entity, component_id)
-add_component(entity, component_id)
+add_component(entity, component_id, initial_value = null)
 remove_component(entity, component_id)
 get_component_array(component_id) -> ECSComponentBaseArray  # null для tag
+get_component_value(entity, component_id) -> Variant         # untyped accessor, не hot path
+get_node_lifecycle(component_id) -> ECSNodeLifecycle
 
 # Архетипы
 precache_archetype / precache_archetype_packed
@@ -413,7 +420,7 @@ buf.execute()  # вызывается раннером автоматическ�
 
 `ECSWorld` создаёт `ECSManager`, `ECSSystemRunner` и `ECSSystemScheduler` из `profile`. `_physics_process` — группы с hook `PHYSICS_PROCESS`; `_process` — группы `PROCESS`, затем `flush_manual_command_buffers`, `flush_archetype_gc_if_pending`. Повторный `apply_profile` игнорируется. `reset_world()` очищает менеджер, системы и сбрасывает флаг profile — для reload сцены.
 
-Внешние данные со сложным lifecycle (Node в сцене, RID, variable arrays) — через intent-теги + reference-компоненты и Resource-сервисы в игровых системах. Ссылочные значения лежат в SoA напрямую (`NODE`/`NODE2D`/`RESOURCE`/…): см. [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md), [INTENT_PIPELINE.md](INTENT_PIPELINE.md).
+Внешние данные со сложным lifecycle (Node в сцене, RID, variable arrays) используют reference-компоненты (`NODE`/`NODE2D`/`RESOURCE`/…) в SoA. Простой synchronous Node ownership закрывается registered lifecycle hooks; complex asynchronous/многофазный lifecycle — intent-тегами, упорядоченными системами и Resource-сервисами. См. [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md), [INTENT_PIPELINE.md](INTENT_PIPELINE.md).
 
 ---
 
@@ -421,13 +428,15 @@ buf.execute()  # вызывается раннером автоматическ�
 
 | Класс | Роль |
 |-------|------|
-| [`ECSComponentRegistryStrategy`](config/ecs_component_registry_strategy.gd) | `get_tags()` + `get_components()` → `apply_to(ecs)` (одна на profile) |
+| [`ECSComponentRegistryStrategy`](config/ecs_component_registry_strategy.gd) | `get_tags()` + `get_components()` + optional `get_node_lifecycles()` → `apply_to(ecs)` (одна на profile) |
 | [`ECSSystemStrategy`](config/ecs_system_strategy.gd) | `@export` + `create_system(ecs, world)`; `run_group` |
 | [`ECSSystemGroupConfig`](config/ecs_system_group_config.gd) | run_group, hook, hz, execution_order |
 | [`ECSWorldProfile`](config/ecs_world_profile.gd) | component registry strategy + system strategies + `system_groups` |
 | [`ECSEntityBlueprint`](config/ecs_entity_blueprint.gd) | абстрактный blueprint сущности (игра наследует Resource) |
 
 Порядок `apply_to_world`: component registry strategy → `install_system_schedule` → system strategies. `ECSWorld.apply_profile` вызывается **один раз**; повторный вызов игнорируется (debug warning).
+
+**Composition root.** Полная регистрация компонентов в gameplay идёт через `ECSWorldProfile` + одну `ECSComponentRegistryStrategy`. Strategy не только возвращает storage types, но и собирает lifecycle adapters через `get_node_lifecycles()`: pools, PackedScene и root paths передаются adapters как уже настроенные dependencies. Поэтому разные worlds могут использовать разные pool instances без global pool registry. Низкоуровневый `ECSManager.register_component(..., lifecycle)` остаётся для unit tests, bootstrap и special cases.
 
 **Зависимости и ядро:** [`ECSWorldProfile`](config/ecs_world_profile.gd) **не знает** про `dependencies` — это поле только в **игровом** наследнике profile (удобство inspector + один subresource на сцену). В runtime зависимости попадают в системы через `@export` в [`ECSSystemStrategy`](config/ecs_system_strategy.gd) (напрямую или проброс из `GameEcsWorldProfile._init()`).
 
@@ -485,18 +494,21 @@ Bootstrap и системы: один буфер на кадр/фазу — crea
 
 ## Intent pipeline и внешние данные
 
-В **PGDECS 2.0** связь ECS с Godot (Node, RID, nav paths и т.д.) — ответственность игры, не ядра (slot-реестры удалены в **2.5**):
+Связь ECS с Godot (Node, RID, nav paths и т.д.) строится на reference-компонентах и игровых сервисах (slot-реестры удалены в **2.5**). В **2.7** для простого synchronous Node ownership добавлены opt-in lifecycle hooks; intent pipeline остаётся для сложных asynchronous/многофазных сценариев:
 
 | Элемент | Роль |
 |---------|------|
 | Reference-компонент (`NODE2D`) | ссылка в SoA; «нет привязки» — нет компонента |
+| `ECSNodeLifecycle` | opt-in synchronous create/resolve/release contract для Node-derived component id |
 | `INTENT_BIND_*` | marker: нужно `acquire` из Resource-сервиса |
-| `INTENT_RELEASE` | marker: release ноды перед destroy |
+| `INTENT_RELEASE` | marker: release ноды перед destroy (unmanaged/complex lifecycle) |
 | `INTENT_DESTROY` | marker: готово к `destroy_entity` после release |
 | Resource-сервис (`ECSNodePool`) | вне SoA: `acquire()` / `release(node)` / `clear()` |
 | `ExampleEcsDependencies` | контейнер `@export` сервисов для strategies (`node_pool`) |
 
 Присутствие ноды — это членство в архетипе (`with_component(NODE)` / `without_component(NODE)`): источник правды один, индирекция `registry.get_node(slot)` в sync-системах не нужна, а bind/release — структурные изменения (`add_component` / `remove_component`). При `reset_world()` вызовите `clear()` у сервиса-пула в игровом коде: `ecs.reset()` очищает компонентные чанки (включая reference) сам, но сервис ядру неизвестен.
+
+Для managed Node components `destroy_entity`, batch destroy и `reset()` вызывают `on_destroy` exactly-once, поэтому ручной release перед destroy не нужен. Root lifecycle владеет всей hierarchy; child NodePath components — borrowed references и обычно no-op в `on_destroy`. Если child resolver зависит от root, используйте ordered late add в command stream (`add root`, затем `add child`): core не сортирует dependency graph. Не смешивайте managed lifecycle и ручной intent release на одном component id без сознательной интеграции.
 
 Порядок систем в кадре (пример): **Bind → Sync → Release → DestroySweep** — см. [`examples/intent/example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd).
 
@@ -517,6 +529,7 @@ func create_system(ecs: ECSManager, _world: ECSWorld = null) -> ECSSystemBase:
 - Один `ECSManager` — **один поток мутаций** (main thread; flush после каждой системы в `run_group`).
 - **Не вызывайте** `create_entity`, `destroy_entity`, `add_component`, `remove_component` изнутри `for_each_chunk` / `process_chunk` напрямую — используйте `ECSCommandBuffer`.
 - `ECSManager` и `ECSComponentBaseArray` используют **общие scratch-буферы** (`_work_bitmask`, `_destroy_*`, `_batch_*`); вложенные мутации без command buffer в debug могут вызвать `push_error`.
+- Node lifecycle hooks выполняются синхронно на main thread во время structural mutation/command buffer flush. Structural ECS mutations внутри hook запрещены и дают debug error.
 - `for_each_chunk` / `begin_chunk_run` переиспользуют `ECSQueryChunk` из пула; `get_chunks()` и `collect_chunks(out, true)` — те же pooled views, не хранить между кадрами. Независимые snapshot: `collect_chunks(out, false)`.
 - `WorkerThreadPool` в `ECSSystemChunkBase` — только чтение/запись значений компонентов, без структурных изменений мира. Политика: `parallel_settings` (AUTO батчинг + fallback; FORCE — max tasks). Не вызывать WTP вручную — используйте `use_worker_pool` на системе.
 
@@ -548,6 +561,7 @@ examples/
 ├── demo/                   # runnable: demo_world, movement
 ├── schema/                 # registry ids, profiles, blueprints
 ├── intent/                 # bind → sync → release → destroy sweep
+├── lifecycle/              # PackedScene/pool/NodePath lifecycle adapters
 ├── dependencies/           # ExampleEcsDependencies
 └── services/               # ECSNodePool и др. Resource-сервисы
 ```
@@ -613,8 +627,8 @@ scripts/ecs/
 |----------|------------|
 | [DESIGN.md](DESIGN.md) | архитектурные решения, история фаз |
 | [PERFORMANCE.md](PERFORMANCE.md) | оптимизации, бенчмарки, change detection |
-| [INTENT_PIPELINE.md](INTENT_PIPELINE.md) | intent-теги, reference-компоненты, Resource-сервисы, lifecycle (v2.0) |
-| [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md) | Node/String/RID через reference-компонент + Resource-сервис |
-| [MIGRATION.md](MIGRATION.md) | внешний vs packed API; миграция 2.0 |
+| [INTENT_PIPELINE.md](INTENT_PIPELINE.md) | intent-теги, reference-компоненты, Resource-сервисы, сложный lifecycle |
+| [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md) | типы хранилищ, Node lifecycle hooks, reference-компоненты |
+| [MIGRATION.md](MIGRATION.md) | внешний vs packed API; миграция 2.x |
 | [tests/README.md](tests/README.md) | запуск тестов и perf multirun |
 | [agent_handoff/](agent_handoff/README.md) | шаблоны для Composer / CI gates |

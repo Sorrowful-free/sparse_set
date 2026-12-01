@@ -352,11 +352,7 @@ func _execute_add_component(command: Command) -> void:
 		return  # Сущность не существует
 
 	var component_id: int = command.component_ids[0]
-	_ecs_manager.add_component(real_entity_id, component_id)
-	if command.component_value != null:
-		var component_array: ECSComponentBaseArray = _ecs_manager.get_component_array(component_id)
-		if component_array != null:
-			component_array.set_component(real_entity_id, command.component_value)
+	_ecs_manager.add_component(real_entity_id, component_id, command.component_value)
 
 func _execute_remove_component(command: Command) -> void:
 	if _ecs_manager == null:

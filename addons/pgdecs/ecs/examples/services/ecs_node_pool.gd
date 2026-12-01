@@ -11,12 +11,14 @@ class_name ECSNodePool extends Resource
 
 var _free_nodes: Array[Node] = []
 
-func acquire() -> Node2D:
-	if not _free_nodes.is_empty():
-		return _free_nodes.pop_back() as Node2D
+func acquire() -> Node:
+	while not _free_nodes.is_empty():
+		var reused: Node = _free_nodes.pop_back()
+		if is_instance_valid(reused):
+			return reused
 	if node_scene != null:
-		return node_scene.instantiate() as Node2D
-	return Node2D.new()
+		return node_scene.instantiate()
+	return null
 
 func release(node: Node) -> void:
 	if node == null or not is_instance_valid(node):

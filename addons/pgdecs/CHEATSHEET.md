@@ -97,11 +97,54 @@ func process_system(_delta: float) -> void:
 **Структурные изменения в две фазы:** сначала собрать id (`get_entity_ids()`),
 потом менять. Удаление по живому запросу инвалидирует итерацию (swap-remove).
 
-## Создание Node из PackedScene
+## Managed Node lifecycle (2.7)
 
-`PackedScene` регистрируется компонентом `ECSComponent.Type.PACKED_SCENE`, ссылка
-на созданную ноду — `NODE3D`. Проход выполняется на main thread, **не** в worker
-pool; host задан заранее.
+Для простого synchronous ownership Node-компоненту можно назначить `ECSNodeLifecycle`.
+Ядро вызывает `on_create` при create/add и `on_destroy` ровно один раз при
+remove/destroy/reset. Generated storage не меняется: handler привязан к registered
+component id.
+
+Полный gameplay pipeline — profile + registry strategy (composition root), а не
+ручная регистрация в менеджере:
+
+```gdscript
+func get_components() -> Dictionary[int, ECSComponent.Type]:
+	return {
+		MyIds.VISUAL_ROOT: ECSComponent.Type.NODE2D,
+		MyIds.ANIMATION: ECSComponent.Type.ANIMATION_PLAYER,
+	}
+
+func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
+	return {
+		MyIds.VISUAL_ROOT: visual_root_lifecycle,   # owner/factory
+		MyIds.ANIMATION: animation_path_lifecycle,  # borrowed child resolver
+	}
+```
+
+Convenience adapters: `ECSPackedSceneNodeLifecycle` (static scene root),
+`ECSNodePoolLifecycle` (root из настроенного `ECSNodePool`),
+`ECSNodePathLifecycle` (borrowed child по `NodePath`). Pool передаётся adapter'у
+composition root; глобального pool registry нет.
+
+Важные правила:
+
+- root lifecycle владеет всей hierarchy; child NodePath components — borrowed references;
+- automatic child resolution требует ordered late add: `add root`, затем `add child`;
+- `buf.add_component(e, NODE, node)` передаёт `node` в `on_create` как `initial_value`;
+- managed Node не заменяют generic `set_component`; смена reference — remove + add;
+- hook synchronous/main-thread и не делает structural ECS mutations;
+- `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, `OBJECT`, `TWEEN` и shape Resource types не supported.
+
+Intent pipeline ниже остаётся для async loading, deferred release, death/despawn и
+сложного ordering. Не смешивай оба механизма на одном component id без сознательной
+интеграции.
+
+## Создание Node из PackedScene вручную (adopt/intent паттерн)
+
+Используй этот паттерн для dynamic per-entity scene, async/custom validation или
+сложной initial setup. `PackedScene` регистрируется компонентом
+`ECSComponent.Type.PACKED_SCENE`, ссылка на созданную ноду — `NODE3D`. Проход
+выполняется на main thread, **не** в worker pool; host задан заранее.
 
 **Запрос обязан отсекать уже обработанные** — иначе сцена инстанцируется заново
 на каждом прогоне, а прежняя нода течёт.
@@ -214,7 +257,7 @@ world.apply_profile(profile: ECSWorldProfile) -> void   # ровно один р
 
 # bootstrap и тесты — ВНЕ process_chunk, сразу настоящий id
 ecs.create_entity_packed(component_ids: PackedInt64Array) -> int
-ecs.set_component_value(entity_id: int, component_id: int, value: Variant) -> void
+ecs.get_component_value(entity_id: int, component_id: int) -> Variant  # не hot path
 ecs.destroy_entity(entity_id: int) -> void
 ```
 
@@ -253,7 +296,7 @@ ecs.destroy_entity(entity_id: int) -> void
 4. **Temp id принят за настоящий** — `buf.create_entity()` возвращает отрицательный id до `execute()`; настоящий появляется после flush предыдущих систем того же `run_group`.
 5. **Буфер проиндексирован `i` вместо `slots[i]`** — читаешь чужую сущность или
    выходишь за границу. Самая частая; см. раздел выше.
-6. **`destroy_entity` без освобождения ссылок** — сначала release (`pool.release(node)` + снять reference-компонент), потом уничтожать.
+6. **`destroy_entity` без освобождения unmanaged ссылок** — для unmanaged Node сначала release (`pool.release(node)` + снять reference-компонент); для managed Node release выполняет registered `on_destroy`.
 
 ## Устаревшее — не использовать
 

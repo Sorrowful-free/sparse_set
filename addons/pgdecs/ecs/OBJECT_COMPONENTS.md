@@ -112,7 +112,7 @@ ecs.register_component(XFORM_ID, ECSComponent.Type.TRANSFORM3D) # Array[Transfor
 - `Array[T]` (value и reference) менее плотный: значения боксятся, есть indirection и GC-давление для объектов; fast-path по `get_values_buffer()` почти не даёт выигрыша.
 - У части value-типов есть **и packed, и `Array[T]`** вариант (`PACKED_VECTOR2` ↔ `VECTOR2`, `PACKED_COLOR` ↔ `COLOR`, `PACKED_STRING` ↔ `STRING`, `PACKED_INT32` ↔ `INT`, …). Различие только в буфере — для горячих данных берите `PACKED_*`.
 - Для `AABB` / `Rect2` / `Plane` / `Quaternion` / `Basis` / `Transform*` / `Vector2i/3i/4i` / `StringName` / `NodePath` / `RID` packed-вариантов в Godot нет, поэтому `Array[T]` — единственный вариант.
-- Для объектов со сложным lifecycle (`Node` в дереве сцены) используйте reference-компонент (`NODE2D`/`NODE`) + Resource-**сервис** для пула/фабрики (ниже).
+- Для простого synchronous ownership Node используйте Node lifecycle hook (ниже). Для асинхронного или многофазного lifecycle остаются reference-компонент + Resource-**сервис** + intent pipeline.
 
 ## Паттерн: reference-компонент + Resource-сервис
 
@@ -123,8 +123,8 @@ ecs.register_component(XFORM_ID, ECSComponent.Type.TRANSFORM3D) # Array[Transfor
 
 class_name ECSNodePool extends Resource
 
-func acquire() -> Node2D: ...      # взять из пула / инстанцировать
-func release(node: Node) -> void: # вернуть/освободить
+func acquire() -> Node: ...        # взять из пула / инстанцировать
+func release(node: Node) -> void:  # отсоединить и вернуть/освободить
 ```
 
 Компонент в ECS:
@@ -156,16 +156,66 @@ node_component.set_component(entity_id, pool.acquire())
 - **Transform** — `ECSComponent.Type.TRANSFORM2D` / `TRANSFORM3D` (буфер `Array[Transform2D/3D]`) или `PACKED_VECTOR3` + угол, если нужна плотная упаковка.
 - **RID** — `ECSComponent.Type.RID` (буфер `Array[RID]`) или `Int64` (`get_id()` / `rid_from_int64()`) на границе Server API.
 
-## Lifecycle (ответственность игры)
+## Node lifecycle hooks
 
-1. **Bind** — intent или spawn: `add_component(NODE)` + ссылка в компоненте (или сразу компонент в архетипе spawn'а).
+С версии 2.7 Node-derived reference-компонент может получить opt-in `ECSNodeLifecycle` при регистрации component id. Ядро управляет **моментом** membership transition, handler управляет **способом** create/attach/release:
+
+```gdscript
+class_name MyNodeLifecycle extends ECSNodeLifecycle
+
+func on_create(ctx: ECSNodeLifecycleContext, initial_value: Node) -> Node:
+	if initial_value != null:
+		return initial_value
+	return Node2D.new()
+
+func on_destroy(ctx: ECSNodeLifecycleContext, value: Node) -> void:
+	if value != null and is_instance_valid(value):
+		value.queue_free()
+```
+
+Нормальный pipeline — не ручной `ECSManager.register_component`, а profile + `ECSComponentRegistryStrategy` как composition root конкретного world template. Strategy возвращает schema и parallel map lifecycle adapters, уже настроенных pools/dependencies:
+
+```gdscript
+func get_components() -> Dictionary[int, ECSComponent.Type]:
+	return { MyIds.VISUAL_ROOT: ECSComponent.Type.NODE2D }
+
+func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
+	return { MyIds.VISUAL_ROOT: visual_root_lifecycle }
+```
+
+Низкоуровневый вариант для unit tests/bootstrap/special cases:
+
+```gdscript
+ecs.register_component(VISUAL_ROOT, ECSComponent.Type.NODE2D, visual_root_lifecycle)
+```
+
+Lifecycle разрешён только для Node-derived storage types (`NODE`, `NODE2D`, `NODE3D`, `ANIMATION_PLAYER`, physics/collision/navigation Node types, `TIMER` и т.д.). `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, generic `OBJECT`, `TWEEN`, shape Resource types, value и packed types не поддерживаются. `PackedScene` может быть factory configuration внутри handler или pool, но не lifecycle-managed component value.
+
+### Ownership и ordering
+
+- `on_create` вызывается при create/add; returned Node записывается в storage. `add_component(..., node)` передаёт supplied Node как `initial_value` атомарно.
+- `on_destroy` вызывается ровно один раз при remove/destroy/reset с captured value. Final-component implicit destroy не создаёт double-destroy.
+- Root lifecycle владеет всей hierarchy. Child Node components внутри неё — borrowed references; `ECSNodePathLifecycle` только резолвит `NodePath` и ничего не освобождает.
+- Автоматический child resolution требует ordered late add: сначала `add_component(root)`, затем `add_component(child)` в command stream. Core не сортирует dependency graph.
+- Managed Node value после create считается lifecycle-owned и не должен заменяться generic `set_component`; смена reference — remove + add.
+- Hooks синхронные, main-thread only и не должны выполнять structural ECS mutations.
+
+Convenience adapters лежат в examples: `ECSPackedSceneNodeLifecycle` (static scene root), `ECSNodePoolLifecycle` (root из простого `ECSNodePool`), `ECSNodePathLifecycle` (borrowed child resolver). Их wiring показывает `ExampleLifecycleComponentRegistryStrategy`.
+
+### Когда остаётся intent pipeline
+
+Lifecycle hooks закрывают простой synchronous ownership: acquire/create, attach, release/free вместе с membership. Intent pipeline остаётся для complex asynchronous lifecycle: отложенный release после другой системы, death/despawn states, shared ownership, batching/ordering, async loading или custom spawn validation.
+
+Классическая цепочка остаётся валидной для unmanaged Node components:
+
+1. **Bind** — intent или spawn: `add_component(NODE)` + ссылка в компоненте.
 2. **Sync** — система читает SoA, пишет в Node / Server.
 3. **Release** — `INTENT_RELEASE` или вручную перед `destroy_entity`: `pool.release(node)` + `remove_component(NODE)`.
 4. **Destroy** — `destroy_entity` после освобождения ссылок.
 
-При удалении `Node` из сцены — gateway (`tree_exited` → intent или `destroy_entity`). ECS **не освобождает** `Node`/`Resource` автоматически: за lifecycle отвечает игра.
+Для managed Node components ручной release перед `destroy_entity` не нужен: его выполняет зарегистрированный `on_destroy`. `Resource`/`RefCounted`/generic `Object` ядро по-прежнему не освобождает автоматически.
 
 ## Статус
 
 - Хранилища выбираются через `ECSComponent.Type`: packed, строгие value/reference (`Array[T]`) и generic `OBJECT`.
-- Объекты со сложным lifecycle (`Node`) — через reference-компонент, Resource-сервис (пул) и intent в игровом коде. Bridge-слой из 1.x **удалён**; slot-реестры (`ECSNodeRegistry` + `*_SLOT`) **удалены в 2.5** — см. [MIGRATION.md](MIGRATION.md), [CHANGELOG.md](CHANGELOG.md).
+- Node-derived components могут использовать opt-in lifecycle hooks; unmanaged objects со сложным lifecycle — через reference-компонент, Resource-сервис (пул) и intent в игровом коде. Bridge-слой из 1.x **удалён**; slot-реестры (`ECSNodeRegistry` + `*_SLOT`) **удалены в 2.5** — см. [MIGRATION.md](MIGRATION.md), [CHANGELOG.md](CHANGELOG.md).

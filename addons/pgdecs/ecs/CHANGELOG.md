@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.7.0] — 2026-12-01
+
+### Added
+
+- Синхронные lifecycle hooks для Node-derived reference-компонентов: `ECSNodeLifecycle` и `ECSNodeLifecycleContext`. `on_create` вызывается при create/add component membership, `on_destroy` — при remove/destroy/reset перед очисткой storage.
+- `ECSManager.register_component(component_id, component_type, node_lifecycle = null)`: регистрация storage и handler атомарна для одного component id. Низкоуровневый API предназначен для тестов, bootstrap и специальных случаев.
+- `ECSComponentRegistryStrategy.get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]`: полный игровой pipeline регистрации идёт через profile + registry strategy как composition root, где adapters получают pools/dependencies.
+- `ECSManager.get_component_value(entity_id, component_id)`: additive untyped accessor для resolver lifecycle и tooling. Typed generated arrays остаются hot-path API.
+- Example adapters: `ECSPackedSceneNodeLifecycle` (direct static PackedScene root creation), `ECSNodePoolLifecycle` (pool-backed root creation через настроенный `ECSNodePool`) и `ECSNodePathLifecycle` (resolver borrowed child Node по `NodePath`). Пример wiring: `ExampleLifecycleComponentRegistryStrategy`.
+- Command buffer передаёт `add_component(..., value)` в `ECSManager.add_component` как initial value атомарно: `on_create` видит supplied Node, returned Node не перезаписывается отдельной командой.
+- `ECSNodePool.acquire()` теперь возвращает generic `Node`, поэтому один simple pool может обслуживать Node2D/Node3D/specialized root scenes. Игровой код, которому нужен конкретный subclass, использует `as Node2D`/`as Node3D` на границе.
+
+### Lifecycle semantics
+
+- Exactly-once: repeated add/remove/destroy по absent component/entity не вызывает hooks; final-component implicit destroy, batch destroy и reset не создают double-destroy. Значения для destroy захватываются до вызова hooks и очистки storage.
+- Root ownership: root lifecycle владеет всей Node hierarchy. Child Node components внутри этой hierarchy являются borrowed references; `ECSNodePathLifecycle` только резолвит их и по умолчанию no-op в `on_destroy`.
+- Ordered late add: automatic `NodePath` resolution требует, чтобы root component добавлялся раньше dependent child components в command stream. Core не сортирует lifecycle dependency graph.
+- Simple pool: `ECSNodePool` instantiate'ит только когда нет reusable instance, переиспользует root вместе с hierarchy, `release` отсоединяет root от parent. Pool не знает про ECS, не хранит per-entity state и не сбрасывает gameplay state автоматически.
+
+### Scope and limitations
+
+- Lifecycle registration разрешена только для storage types, чьи значения наследуют `Node` (`NODE`, `NODE2D`, `NODE3D`, `ANIMATION_PLAYER`, physics bodies/areas, collision nodes, navigation agents, `TIMER` и т.д.). Tags не поддерживаются.
+- `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, generic `OBJECT`, `TWEEN`, `SHAPE_2D`/`SHAPE_3D`, value и packed storage types не являются lifecycle-managed. `PackedScene` при этом разрешён как factory configuration внутри Node lifecycle или pool.
+- Managed Node value считается lifecycle-owned после create и не должен заменяться generic `set_component`; замена reference выполняется как remove + add.
+- Hooks синхронные и main-thread only. Structural ECS mutations внутри hook дают debug error. Async loading, deferred/batch instantiate, universal dynamic scene factory и dependency-graph sorting не входят в версию.
+- Для complex asynchronous lifecycle, delayed release ordering, death/despawn states и shared ownership intent pipeline остаётся рекомендуемым механизмом.
+
+### Compatibility
+
+- API additive: компоненты без lifecycle сохраняют прежнее поведение, generated component storage classes не изменены. Lifecycle ownership contract меняет рекомендуемый способ управления Node references, но не требует миграции unmanaged components.
+
 ## [2.6.3] — 2026-10-02
 
 ### Changed

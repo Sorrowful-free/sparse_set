@@ -61,7 +61,7 @@
 - `buf.create_entity(...)` → **temp id** (&lt; 0) до `execute()` этой системы.
 - Real id и membership в query — после flush **предыдущих** систем в том же `run_group`.
 - Bootstrap / тесты **вне** `process_chunk`: `ecs.create_entity_packed()` — сразу real id.
-- Перед `destroy_entity`: освободить ссылки (`INTENT_RELEASE` → release system, напр. `pool.release(node)` + `remove_component(NODE)`) или вручную в той же фазе кадра.
+- Перед `destroy_entity` unmanaged Node: освободить ссылки (`INTENT_RELEASE` → release system, напр. `pool.release(node)` + `remove_component(NODE)`). Managed Node lifecycle делает release в `on_destroy` автоматически.
 
 ## System groups (кратко)
 
@@ -75,16 +75,17 @@
 
 - Компоненты: одна `ECSComponentRegistryStrategy` на profile.
 - Внешние объекты: **reference-компоненты** (`NODE2D` / `NODE` / `RESOURCE` / `REFCOUNTED`) — ссылка в SoA. Slot-реестры (`*_SLOT` + `ECSNodeRegistry`) удалены.
-- **Сервисы** (пул нод, navmesh, `NET_ID`-маппинг): `Resource`; контейнер `ExampleEcsDependencies` / в игре `GameEcsDependencies` или `R_<Module>Dependencies`.
+- Простой synchronous Node ownership: `ECSNodeLifecycle` на registered component id. Полная регистрация — profile + `ECSComponentRegistryStrategy.get_node_lifecycles()` как composition root; low-level `ECSManager.register_component` только для tests/bootstrap/special cases.
+- **Сервисы** (пул нод, navmesh, `NET_ID`-маппинг): `Resource`; контейнер `ExampleEcsDependencies` / в игре `GameEcsDependencies` или `R_<Module>Dependencies`. Pools передаются lifecycle adapters без global registry.
 - В **систему** зависимости приходят через `@export` в strategy; **игровой** наследник profile может держать subresource и пробросить в strategies (ядро `ECSWorldProfile` полей dependencies не имеет).
-- Lifecycle: intent-теги + bind / sync / release / destroy — [`INTENT_PIPELINE.md`](ecs/INTENT_PIPELINE.md).
+- Complex/async lifecycle: intent-теги + bind / sync / release / destroy — [`INTENT_PIPELINE.md`](ecs/INTENT_PIPELINE.md). Не смешивай managed lifecycle и ручной release на одном component id.
 - Layout игры: [`FRAMEWORK.md` § структура каталогов](ecs/FRAMEWORK.md#структура-каталогов).
 
 ## Entity blueprint
 
 - Наследуй `ECSEntityBlueprint` в игре; `build_component_ids()` — id из твоего enum (int).
 - Spawn и параметры — **только** через `ECSCommandBuffer` (`spawn_batch` / `spawn_one` + `set_component`); `execute` — runner или bootstrap-буфер.
-- Ноды из сцены: обычный `spawn_one` / `spawn_batch` создаёт сущность с компонентом `PACKED_SCENE`; отдельная main-thread система инстанцирует сцену, затем удаляет `PACKED_SCENE` и добавляет компонент `NODE3D` со ссылкой. Не делай это в `process_chunk`.
+- Ноды из сцены: для fixed static scene используй managed lifecycle (`ECSPackedSceneNodeLifecycle` / pool adapter). Для dynamic/custom/async случая обычный `spawn_one` / `spawn_batch` создаёт сущность с компонентом `PACKED_SCENE`; отдельная main-thread система инстанцирует сцену, затем удаляет `PACKED_SCENE` и добавляет компонент `NODE3D` со ссылкой. Не делай это в `process_chunk`.
 - См. [`ecs/examples/schema/example_mover_blueprint.gd`](ecs/examples/schema/example_mover_blueprint.gd) и [`ecs/examples/node_entities/example_instantiate_node_system.gd`](ecs/examples/node_entities/example_instantiate_node_system.gd).
 
 ---

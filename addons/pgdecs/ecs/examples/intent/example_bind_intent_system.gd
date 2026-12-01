@@ -15,7 +15,7 @@ func process_system(_delta: float) -> void:
 		return
 	var cb: ECSCommandBuffer = get_command_buffer()
 	for entity_id: int in _query.get_entity_ids():
-		var node: Node2D = _dependencies.node_pool.acquire()
+		var node: Node2D = _dependencies.node_pool.acquire() as Node2D
 		# Bind = структурное появление reference-компонента со ссылкой.
 		# «Есть нода» становится выразимо через with_component(NODE).
 		cb.add_component(entity_id, ExampleIntentIds.NODE, node)

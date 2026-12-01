@@ -2,6 +2,25 @@
 
 Этот документ покрывает API создания сущностей в `ECSManager`.
 
+## 2.7 — Node lifecycle hooks (additive)
+
+Версия 2.7 не ломает существующие компоненты: без `node_lifecycle` поведение прежнее. Переход на managed Node lifecycle опционален и подходит для простого synchronous ownership.
+
+```gdscript
+# было: ручной/intent release перед destroy
+pool.release(node)
+cb.remove_component(entity_id, NODE)
+cb.destroy_entity(entity_id)
+
+# стало: lifecycle registration в registry strategy composition root
+func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
+	return { GameIds.VISUAL_ROOT: visual_root_lifecycle }
+```
+
+После регистрации `destroy_entity`, batch destroy и `reset()` вызывают `on_destroy` ровно один раз. Не оставляйте ручной release на том же component id, иначе возможен double-release. Root lifecycle владеет всей hierarchy; child NodePath components являются borrowed references.
+
+`RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, generic `OBJECT`, `TWEEN` и shape Resource types не получили lifecycle в этой версии. Complex async/deferred lifecycle остаётся на intent pipeline.
+
 ## 2.5 — slot-реестры удалены
 
 Внешний объект хранится не как `Int32`-slot в side-table, а как **reference-компонент**: в SoA лежит сама ссылка (`ECSComponent.Type.NODE2D`).

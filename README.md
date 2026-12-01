@@ -13,7 +13,7 @@ A data-oriented ECS in GDScript: entities are stored via a sparse set, component
 - **Worker Thread Pool** — chunk systems can run in parallel (`use_worker_pool`)
 - **Code generation** — typed component arrays for built-in types and Godot nodes are generated from the editor
 - **Entity/Scene blueprints** — entity descriptions as resources, entity assembly from marker nodes in a scene
-- **Intent pipeline** — lifecycle of external objects (nodes, resources) via intent tags and reference components
+- **Node lifecycle hooks** — opt-in synchronous create/resolve/release for Node-derived components, with intent pipeline for complex async lifecycles
 
 ## Requirements
 
@@ -153,7 +153,7 @@ Going deeper:
 - [PERFORMANCE.md](addons/pgdecs/ecs/PERFORMANCE.md) — hot path, benchmarks, change detection
 - [INTENT_PIPELINE.md](addons/pgdecs/ecs/INTENT_PIPELINE.md) — intent tags and reference components
 - [OBJECT_COMPONENTS.md](addons/pgdecs/ecs/OBJECT_COMPONENTS.md) — storage types, value/reference components
-- [CHANGELOG.md](addons/pgdecs/ecs/CHANGELOG.md) — version history (current: 2.6.3)
+- [CHANGELOG.md](addons/pgdecs/ecs/CHANGELOG.md) — version history (current: 2.7.0)
 
 ## Tests
 
