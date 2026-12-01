@@ -7,8 +7,16 @@ extends Node
 const Utils = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_utils.gd")
 const Schema = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_schema.gd")
 const Protocol = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_protocol.gd")
+const MutationSystem = preload(
+	"res://addons/pgdecs_debugger/runtime/pgdecs_debugger_mutation_system.gd"
+)
+const Values = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_values.gd")
 
 var _capture_registered: bool = false
+## world instance id -> {system, group}; systems are attached lazily per world.
+var _mutation_systems_by_world: Dictionary = {}
+## request_id -> {world_id, entity_id}; completed asynchronously by mutation systems.
+var _pending_mutation_requests: Dictionary = {}
 ## Latest snapshot only: {snapshot_key, world_id, ids, with_ids, without_ids, created_msec}.
 var _query_snapshot: Dictionary = {}
 ## world_instance_id:path -> schema context; schema is static for a running world.
@@ -57,8 +65,12 @@ func _handle_debugger_message(message: String, data: Array) -> bool:
 			result = handle_get_entities_page_request(request)
 		"get_entity":
 			result = _handle_get_entity(request)
+		"apply_entity_mutation":
+			result = handle_apply_entity_mutation_request(request)
 		_:
 			result = _error_result("Unknown pgdecs_debugger operation: %s" % op)
+	if bool(result.get("async", false)):
+		return true
 	if bool(result.get("ok", false)):
 		_send_response(request_id, op, true, result.get("payload", {}), "")
 	else:
@@ -69,7 +81,7 @@ func _handle_debugger_message(message: String, data: Array) -> bool:
 func _send_response(
 	request_id: int, op: String, ok: bool, payload: Dictionary, error: String
 ) -> void:
-	if not can_send_debugger_messages():
+	if not can_send_debugger_messages() or not EngineDebugger.is_active():
 		return
 	EngineDebugger.send_message(Protocol.RESPONSE_MESSAGE, [
 		{
@@ -351,6 +363,115 @@ func _handle_get_entity(request: Dictionary) -> Dictionary:
 	return _ok_result(build_entity_snapshot(world, manager, entity_id))
 
 
+## Accepts a mutation intent. Accepted batches intentionally produce no immediate response:
+## the mutation system sends the real response after validation or deferred commit.
+func handle_apply_entity_mutation_request(request: Dictionary) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	var entity_id: int = int(request.get("entity_id", 0))
+	if entity_id == 0:
+		return _error_result("Invalid entity handle 0")
+	var operations_variant: Variant = request.get("operations", null)
+	if not (operations_variant is Array):
+		return _error_result("apply_entity_mutation requires an operations Array")
+	var operations: Array = operations_variant
+	if operations.is_empty():
+		return _error_result("Mutation batch must contain at least one operation")
+	for index in range(operations.size()):
+		if not (operations[index] is Dictionary):
+			return _error_result("Mutation operation %d is not a Dictionary" % index)
+	var schema_context: Dictionary = _schema_context_for_world(world)
+	if not bool(schema_context.get("ok", false)):
+		return _error_result(str(schema_context.get("error", "Invalid ECS schema")))
+	var attachment: Dictionary = _ensure_mutation_system(world, schema_context)
+	if not bool(attachment.get("ok", false)):
+		return _error_result(str(attachment.get("error", "Mutation system is unavailable")))
+	var mutation_system = attachment["system"]
+	var submit_result: Dictionary = mutation_system.submit_batch({
+		"request_id": int(request.get("request_id", 0)),
+		"world_id": int(request.get("world_id", 0)),
+		"entity_id": entity_id,
+		"operations": operations,
+	})
+	if not bool(submit_result.get("ok", false)):
+		return _error_result(str(submit_result.get("error", "Mutation batch was rejected")))
+	var request_id: int = int(request.get("request_id", 0))
+	_pending_mutation_requests[request_id] = {
+		"world_id": int(request.get("world_id", 0)),
+		"entity_id": entity_id,
+	}
+	return {"ok": true, "async": true, "payload": {}, "error": ""}
+
+
+func _ensure_mutation_system(world: ECSWorld, schema_context: Dictionary) -> Dictionary:
+	var world_instance_id: int = world.get_instance_id()
+	var runner: ECSSystemRunner = world.get_system_runner()
+	if runner == null:
+		return _error_result("ECS system runner is unavailable")
+	if _mutation_systems_by_world.has(world_instance_id):
+		var cached: Dictionary = _mutation_systems_by_world[world_instance_id]
+		var cached_system = cached.get("system", null)
+		var cached_group: StringName = cached.get("group", &"")
+		if cached_system != null and runner.get_systems_in_group(cached_group).has(cached_system):
+			return {"ok": true, "system": cached_system, "group": cached_group, "error": ""}
+		_mutation_systems_by_world.erase(world_instance_id)
+
+	var scheduler: ECSSystemScheduler = world.get_system_scheduler()
+	if scheduler == null:
+		return _error_result("ECS system scheduler is unavailable")
+	var process_groups: Array[StringName] = scheduler.get_process_groups()
+	var physics_groups: Array[StringName] = scheduler.get_physics_groups()
+	var selected_group: StringName = &""
+	if process_groups.has(ECSSystemRunGroups.FRAME) or physics_groups.has(ECSSystemRunGroups.FRAME):
+		selected_group = ECSSystemRunGroups.FRAME
+	elif not process_groups.is_empty():
+		selected_group = process_groups[process_groups.size() - 1]
+	elif not physics_groups.is_empty():
+		selected_group = physics_groups[physics_groups.size() - 1]
+	else:
+		return _error_result(
+			"No ticking PROCESS or PHYSICS system group is scheduled for mutation application"
+		)
+
+	var manager: ECSManager = world.get_ecs_manager()
+	if manager == null:
+		return _error_result("ECS manager is unavailable")
+	var mutation_system = MutationSystem.new(manager)
+	mutation_system.configure_schema(
+		world_instance_id,
+		schema_context.get("components", {}),
+		schema_context.get("tags", []),
+		selected_group
+	)
+	mutation_system.batch_completed.connect(_on_mutation_batch_completed)
+	runner.add_system(mutation_system, selected_group)
+	_mutation_systems_by_world[world_instance_id] = {
+		"system": mutation_system,
+		"group": selected_group,
+	}
+	var exited_callback: Callable = _on_mutation_world_exiting.bind(world_instance_id)
+	if not world.tree_exiting.is_connected(exited_callback):
+		world.tree_exiting.connect(exited_callback)
+	return {"ok": true, "system": mutation_system, "group": selected_group, "error": ""}
+
+
+func _on_mutation_world_exiting(world_instance_id: int) -> void:
+	_mutation_systems_by_world.erase(world_instance_id)
+
+
+func _on_mutation_batch_completed(result: Dictionary) -> void:
+	var request_id: int = int(result.get("request_id", 0))
+	_pending_mutation_requests.erase(request_id)
+	_send_response(
+		request_id,
+		"apply_entity_mutation",
+		bool(result.get("ok", false)),
+		result.get("payload", {}),
+		str(result.get("error", ""))
+	)
+
+
 ## Public for unit-level verification and intentionally read-only.
 func build_entity_snapshot(world: ECSWorld, manager: ECSManager, entity_id: int) -> Dictionary:
 	var context: Dictionary = _schema_context_for_world(world)
@@ -403,6 +524,8 @@ func build_entity_snapshot(world: ECSWorld, manager: ECSManager, entity_id: int)
 			entry["error"] = "missing storage"
 		elif component_array.has_method("get_component"):
 			var value: Variant = component_array.call("get_component", entity_id)
+			if entry.has("storage_type") and Values.is_editable_storage_type(int(entry["storage_type"])):
+				entry["value"] = value
 			var summary: Dictionary = Utils.summarize_variant(value)
 			for summary_key in summary.keys():
 				if summary_key == "kind":

@@ -4,12 +4,17 @@ extends VBoxContainer
 
 const Utils = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_utils.gd")
 const Protocol = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_protocol.gd")
+const Values = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_values.gd")
 
 enum PageSelectionMode {
 	PRESERVE,
 	FIRST,
 	LAST,
 }
+
+const FINAL_REMOVAL_WARNING: String = (
+	"Batch removes the final component/tag; applying it implicitly destroys the entity"
+)
 
 var _debugger_session: EditorDebuggerSession
 var _next_request_id: int = 1
@@ -36,6 +41,16 @@ var _poll_check: CheckBox
 var _poll_hz_spin: SpinBox
 var _poll_timer: Timer
 var _inspector_tree: Tree
+var _selected_component_label: Label
+var _composition_action_button: Button
+var _value_editor_container: VBoxContainer
+var _stage_set_button: Button
+var _batch_list: ItemList
+var _remove_staged_operation_button: Button
+var _apply_batch_button: Button
+var _discard_batch_button: Button
+var _batch_warning_label: Label
+var _destroy_confirmation: ConfirmationDialog
 
 var _active_world_id: int = 0
 var _active_world_path: String = ""
@@ -50,6 +65,12 @@ var _page_size: int = Utils.DEFAULT_PAGE_SIZE
 var _pending_page_selection: PageSelectionMode = PageSelectionMode.PRESERVE
 var _pending_requests: Dictionary = {}
 var _session_active: bool = false
+var _current_entity_snapshot: Dictionary = {}
+var _inspected_entry: Dictionary = {}
+var _staged_operations: Array[Dictionary] = []
+var _staged_entity_id: int = 0
+var _mutation_inflight: bool = false
+var _value_fields: Dictionary = {}
 
 
 func _ready() -> void:
@@ -87,6 +108,8 @@ func handle_response(response: Dictionary) -> void:
 	if expected_op != op:
 		return
 	if not bool(response.get("ok", false)):
+		if op == "apply_entity_mutation":
+			_handle_mutation_error_response(response)
 		_set_status("PGDECS error: %s" % str(response.get("error", "unknown error")))
 		return
 	var payload: Dictionary = response.get("payload", {})
@@ -101,6 +124,8 @@ func handle_response(response: Dictionary) -> void:
 			_handle_entity_page_response(payload)
 		"get_entity":
 			_handle_entity_response(payload)
+		"apply_entity_mutation":
+			_handle_apply_mutation_response(payload)
 
 
 func _build_ui() -> void:
@@ -240,7 +265,82 @@ func _build_ui() -> void:
 	_inspector_tree.hide_root = true
 	_inspector_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_inspector_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_inspector_tree.item_selected.connect(_on_inspector_item_selected)
 	right.add_child(_inspector_tree)
+
+	var mutation_title: Label = Label.new()
+	mutation_title.text = "Entity surgery (staged batch)"
+	right.add_child(mutation_title)
+
+	_selected_component_label = Label.new()
+	_selected_component_label.text = "Select a component or tag row"
+	_selected_component_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	right.add_child(_selected_component_label)
+
+	_composition_action_button = Button.new()
+	_composition_action_button.text = "No row selected"
+	_composition_action_button.disabled = true
+	_composition_action_button.pressed.connect(_on_composition_action_pressed)
+	right.add_child(_composition_action_button)
+
+	var value_label: Label = Label.new()
+	value_label.text = "Value editor"
+	right.add_child(value_label)
+	var value_scroll: ScrollContainer = ScrollContainer.new()
+	value_scroll.custom_minimum_size = Vector2(0, 118)
+	value_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_child(value_scroll)
+	_value_editor_container = VBoxContainer.new()
+	_value_editor_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	value_scroll.add_child(_value_editor_container)
+
+	_stage_set_button = Button.new()
+	_stage_set_button.text = "Stage set value"
+	_stage_set_button.disabled = true
+	_stage_set_button.pressed.connect(_on_stage_set_pressed)
+	right.add_child(_stage_set_button)
+
+	var batch_label: Label = Label.new()
+	batch_label.text = "Staged operations"
+	right.add_child(batch_label)
+	_batch_list = ItemList.new()
+	_batch_list.custom_minimum_size = Vector2(0, 78)
+	_batch_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_batch_list.item_selected.connect(_on_batch_item_selected)
+	right.add_child(_batch_list)
+
+	var batch_buttons: HBoxContainer = HBoxContainer.new()
+	right.add_child(batch_buttons)
+	_remove_staged_operation_button = Button.new()
+	_remove_staged_operation_button.text = "Remove selected op"
+	_remove_staged_operation_button.disabled = true
+	_remove_staged_operation_button.pressed.connect(_on_remove_staged_operation_pressed)
+	batch_buttons.add_child(_remove_staged_operation_button)
+	_apply_batch_button = Button.new()
+	_apply_batch_button.text = "Apply"
+	_apply_batch_button.disabled = true
+	_apply_batch_button.pressed.connect(_on_apply_batch_pressed)
+	batch_buttons.add_child(_apply_batch_button)
+	_discard_batch_button = Button.new()
+	_discard_batch_button.text = "Discard"
+	_discard_batch_button.disabled = true
+	_discard_batch_button.pressed.connect(_on_discard_batch_pressed)
+	batch_buttons.add_child(_discard_batch_button)
+
+	_batch_warning_label = Label.new()
+	_batch_warning_label.visible = false
+	_batch_warning_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_batch_warning_label.add_theme_color_override("font_color", Color.ORANGE_RED)
+	right.add_child(_batch_warning_label)
+
+	_destroy_confirmation = ConfirmationDialog.new()
+	_destroy_confirmation.title = "Entity will be destroyed"
+	_destroy_confirmation.dialog_text = (
+		"This batch removes the final component/tag. Because empty pgdecs entities are " +
+		"impossible, applying it implicitly destroys the entity. Continue?"
+	)
+	_destroy_confirmation.confirmed.connect(_apply_staged_batch_now)
+	add_child(_destroy_confirmation)
 
 	_poll_timer = Timer.new()
 	_poll_timer.wait_time = 0.5
@@ -293,6 +393,12 @@ func _clear_world_state() -> void:
 	_page = 0
 	_page_count = 0
 	_pending_page_selection = PageSelectionMode.PRESERVE
+	_current_entity_snapshot.clear()
+	_inspected_entry.clear()
+	_staged_operations.clear()
+	_staged_entity_id = 0
+	_mutation_inflight = false
+	_value_fields.clear()
 	if _world_option != null:
 		_world_option.clear()
 	if _with_list != null:
@@ -305,6 +411,9 @@ func _clear_world_state() -> void:
 		_entity_title_label.tooltip_text = ""
 		_copy_handle_button.disabled = true
 		_alive_label.text = "Alive: —"
+		_batch_list.clear()
+		_clear_value_editor()
+		_update_mutation_controls()
 		_update_page_info()
 		_update_navigation_enabled()
 
@@ -354,6 +463,13 @@ func _select_world_by_index(index: int) -> void:
 	_entity_ids.clear()
 	_entity_list.clear()
 	_inspector_tree.clear()
+	_current_entity_snapshot.clear()
+	_inspected_entry.clear()
+	_staged_operations.clear()
+	_staged_entity_id = 0
+	_mutation_inflight = false
+	_clear_value_editor()
+	_update_mutation_controls()
 	_update_page_info()
 	_send_request("get_schema", {"world_id": _active_world_id})
 
@@ -467,6 +583,10 @@ func _handle_entity_page_response(payload: Dictionary) -> void:
 		_entity_title_label.text = "No entity selected"
 		_copy_handle_button.disabled = true
 		_alive_label.text = "Alive: —"
+		_current_entity_snapshot.clear()
+		_inspected_entry.clear()
+		_clear_value_editor()
+		_update_mutation_controls()
 
 
 func _update_page_info() -> void:
@@ -518,7 +638,12 @@ func _select_entity_row(index: int) -> void:
 	if index < 0 or index >= _entity_ids.size():
 		return
 	_selected_index_in_page = index
-	_selected_entity_id = _entity_ids[index]
+	var next_entity_id: int = _entity_ids[index]
+	if next_entity_id != _selected_entity_id and not _staged_operations.is_empty():
+		_staged_operations.clear()
+		_staged_entity_id = 0
+		_set_status("Discarded staged batch because another entity was selected")
+	_selected_entity_id = next_entity_id
 	_update_navigation_enabled()
 	_request_selected_entity_snapshot()
 
@@ -558,29 +683,48 @@ func _handle_entity_response(payload: Dictionary) -> void:
 
 
 func _render_entity_snapshot(snapshot: Dictionary) -> void:
+	_current_entity_snapshot = snapshot.duplicate(true)
+	_inspected_entry.clear()
 	_inspector_tree.clear()
 	var root: TreeItem = _inspector_tree.create_item()
 	var entity_id: int = int(snapshot.get("entity_id", 0))
 	var label: String = str(snapshot.get("label", ""))
+	var alive: bool = bool(snapshot.get("alive", false))
 	_entity_title_label.text = label
 	_entity_title_label.tooltip_text = "raw handle: %d" % entity_id
 	_copy_handle_button.disabled = false
-	_alive_label.text = "Alive: %s" % str(snapshot.get("alive", false))
+	_alive_label.text = "Alive: %s" % str(alive)
 	_add_tree_row(root, "Entity", label)
 	_add_tree_row(root, "Raw handle", str(snapshot.get("raw_handle", entity_id)))
-	_add_tree_row(root, "Alive", str(snapshot.get("alive", false)))
+	_add_tree_row(root, "Alive", str(alive))
 	var index_generation: String = "%d / %d" % [
 		int(snapshot.get("index", 0)), int(snapshot.get("generation", 0))
 	]
 	_add_tree_row(root, "Index / generation", index_generation)
 	var composition: String = str(snapshot.get("composition", ""))
 	_add_tree_row(root, "Archetype", composition if not composition.is_empty() else "<empty>")
+	if not alive:
+		_add_tree_row(root, "Mutation", "entity is dead; editing is unavailable")
+
+	var present_ids: Dictionary[int, bool] = {}
+	for id_variant in snapshot.get("archetype_component_ids", []):
+		present_ids[int(id_variant)] = true
 
 	var tags_root: TreeItem = _inspector_tree.create_item(root)
 	tags_root.set_text(0, "Tags")
 	for tag_variant in snapshot.get("tags", []):
 		var tag: Dictionary = tag_variant
-		_add_tree_row(tags_root, str(tag.get("name", tag.get("id", 0))), "member")
+		var tag_name: String = str(tag.get("name", tag.get("id", 0)))
+		var row: TreeItem = _add_tree_row(tags_root, tag_name, "member")
+		row.set_metadata(0, {
+			"component_id": int(tag.get("id", 0)),
+			"name": tag_name,
+			"kind": "tag",
+			"present": true,
+			"storage_type": -1,
+			"storage_type_name": "",
+			"has_value": false,
+		})
 
 	var components_root: TreeItem = _inspector_tree.create_item(root)
 	components_root.set_text(0, "Components")
@@ -594,7 +738,592 @@ func _render_entity_snapshot(snapshot: Dictionary) -> void:
 		var row: TreeItem = _add_tree_row(components_root, title, value_text)
 		row.set_tooltip_text(0, "component id: %d" % int(component.get("id", 0)))
 		row.set_tooltip_text(1, value_text)
+		var metadata: Dictionary = {
+			"component_id": int(component.get("id", 0)),
+			"name": str(component.get("name", component.get("id", 0))),
+			"kind": "component",
+			"present": true,
+			"storage_type": int(component.get("storage_type", -1)),
+			"storage_type_name": type_name,
+			"has_value": component.has("value"),
+		}
+		if component.has("value"):
+			metadata["value"] = component["value"]
+		row.set_metadata(0, metadata)
+
+	if alive:
+		var available_root: TreeItem = _inspector_tree.create_item(root)
+		available_root.set_text(0, "Available components/tags (select row to stage Add)")
+		var available_count: int = 0
+		for schema_variant in _schema_entries:
+			var schema_entry: Dictionary = schema_variant
+			var component_id: int = int(schema_entry.get("id", 0))
+			if present_ids.has(component_id):
+				continue
+			var kind: String = str(schema_entry.get("kind", "component"))
+			var schema_name: String = str(schema_entry.get("name", component_id))
+			var schema_type_name: String = str(schema_entry.get("storage_type_name", ""))
+			var title: String = "%s (%s)" % [schema_name, kind]
+			if not schema_type_name.is_empty():
+				title += " : " + schema_type_name
+			var row: TreeItem = _add_tree_row(available_root, title, "not present")
+			row.set_metadata(0, {
+				"component_id": component_id,
+				"name": schema_name,
+				"kind": kind,
+				"present": false,
+				"storage_type": int(schema_entry.get("storage_type", -1)),
+				"storage_type_name": schema_type_name,
+				"has_value": false,
+			})
+			available_count += 1
+		if available_count == 0:
+			_add_tree_row(available_root, "No missing registered ids", "")
+	_clear_value_editor()
+	_update_mutation_controls()
 	_update_navigation_enabled()
+
+
+func _on_inspector_item_selected() -> void:
+	var item: TreeItem = _inspector_tree.get_selected()
+	_inspected_entry.clear()
+	if item != null:
+		var metadata: Variant = item.get_metadata(0)
+		if metadata is Dictionary and (metadata as Dictionary).has("component_id"):
+			_inspected_entry = (metadata as Dictionary).duplicate(true)
+	_rebuild_value_editor()
+	_update_mutation_controls()
+
+
+func _can_edit_selected_entity() -> bool:
+	return (
+		_selected_entity_id != 0
+		and _active_world_id != 0
+		and int(_current_entity_snapshot.get("entity_id", 0)) == _selected_entity_id
+		and bool(_current_entity_snapshot.get("alive", false))
+	)
+
+
+func _clear_value_editor() -> void:
+	_value_fields.clear()
+	if _value_editor_container == null:
+		return
+	for child in _value_editor_container.get_children():
+		_value_editor_container.remove_child(child)
+		child.free()
+
+
+func _update_mutation_controls() -> void:
+	if _composition_action_button == null:
+		return
+	_update_composition_button()
+	_refresh_batch_list()
+
+
+func _update_composition_button() -> void:
+	if _inspected_entry.is_empty():
+		_selected_component_label.text = "Select a component or tag row"
+		_composition_action_button.text = "No row selected"
+		_composition_action_button.disabled = true
+		_stage_set_button.disabled = true
+		return
+	var component_id: int = int(_inspected_entry.get("component_id", 0))
+	var kind: String = str(_inspected_entry.get("kind", "component"))
+	var entry_name: String = str(_inspected_entry.get("name", component_id))
+	var type_name: String = str(_inspected_entry.get("storage_type_name", ""))
+	var type_suffix: String = " : " + type_name if not type_name.is_empty() else ""
+	_selected_component_label.text = "%s %s (%d)%s" % [kind, entry_name, component_id, type_suffix]
+	var present: bool = bool(_inspected_entry.get("present", false))
+	if present:
+		if _has_staged_operation("remove", component_id):
+			_composition_action_button.text = "Unstage remove"
+		else:
+			_composition_action_button.text = "Stage remove"
+	else:
+		if _has_staged_operation("add", component_id):
+			_composition_action_button.text = "Unstage add"
+		else:
+			_composition_action_button.text = "Stage add"
+	_composition_action_button.disabled = not _can_edit_selected_entity() or _mutation_inflight
+
+	var can_set: bool = false
+	if kind == "component" and _can_edit_selected_entity() and not _mutation_inflight:
+		var storage_type: int = int(_inspected_entry.get("storage_type", -1))
+		var has_target: bool = present or _has_staged_operation("add", component_id)
+		can_set = (
+			Values.is_editable_storage_type(storage_type)
+			and has_target
+			and not _has_staged_operation("remove", component_id)
+		)
+	_stage_set_button.disabled = not can_set
+
+
+func _rebuild_value_editor() -> void:
+	_clear_value_editor()
+	if _value_editor_container == null:
+		return
+	if _inspected_entry.is_empty():
+		_add_value_hint("Select a component row to edit its value.")
+		return
+	if str(_inspected_entry.get("kind", "")) != "component":
+		_add_value_hint("Tags have membership only; set-value operations are invalid.")
+		return
+	var storage_type: int = int(_inspected_entry.get("storage_type", -1))
+	var type_name: String = str(_inspected_entry.get("storage_type_name", "unknown"))
+	if Values.is_read_only_storage_type(storage_type):
+		_add_value_hint("%s is read-only in iteration 2." % type_name)
+		return
+	if not Values.is_editable_storage_type(storage_type):
+		_add_value_hint("Unsupported storage type: %s" % type_name)
+		return
+	var component_id: int = int(_inspected_entry.get("component_id", 0))
+	if _has_staged_operation("remove", component_id):
+		_add_value_hint("This component is staged for removal; set-value editing is disabled.")
+		return
+	var present: bool = bool(_inspected_entry.get("present", false))
+	if not present and not _has_staged_operation("add", component_id):
+		_add_value_hint("Stage Add first; then a set operation can be staged in the same batch.")
+		return
+	var kind: String = Values.editor_kind(storage_type)
+	_value_fields["kind"] = kind
+	_value_fields["storage_type"] = storage_type
+	var initial: Variant = null
+	if bool(_inspected_entry.get("has_value", false)):
+		initial = _inspected_entry.get("value", null)
+	_build_structured_value_controls(kind, initial)
+
+
+func _add_value_hint(text: String) -> void:
+	var label: Label = Label.new()
+	label.text = text
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_value_editor_container.add_child(label)
+
+
+func _build_structured_value_controls(kind: String, initial: Variant) -> void:
+	match kind:
+		"bool":
+			var check: CheckBox = CheckBox.new()
+			check.text = "Value"
+			check.button_pressed = bool(initial) if initial != null else false
+			_value_editor_container.add_child(check)
+			_value_fields["value"] = check
+		"int":
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "value", "int", float(initial) if initial != null else 0.0, true)
+		"float":
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "value", "float", float(initial) if initial != null else 0.0)
+		"string":
+			_add_line_field("value", "string", str(initial) if initial != null else "")
+		"vector2":
+			var vector: Vector2 = initial if initial is Vector2 else Vector2.ZERO
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "x", "x", vector.x)
+			_add_number_field(grid, "y", "y", vector.y)
+		"vector3":
+			var vector: Vector3 = initial if initial is Vector3 else Vector3.ZERO
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "x", "x", vector.x)
+			_add_number_field(grid, "y", "y", vector.y)
+			_add_number_field(grid, "z", "z", vector.z)
+		"vector4":
+			var vector: Vector4 = initial if initial is Vector4 else Vector4.ZERO
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "x", "x", vector.x)
+			_add_number_field(grid, "y", "y", vector.y)
+			_add_number_field(grid, "z", "z", vector.z)
+			_add_number_field(grid, "w", "w", vector.w)
+		"color":
+			var color: Color = initial if initial is Color else Color.WHITE
+			var picker: ColorPickerButton = ColorPickerButton.new()
+			picker.color = color
+			picker.edit_alpha = true
+			picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_value_editor_container.add_child(picker)
+			_value_fields["value"] = picker
+		"rect2":
+			var rect: Rect2 = initial if initial is Rect2 else Rect2()
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "x", "x", rect.position.x)
+			_add_number_field(grid, "y", "y", rect.position.y)
+			_add_number_field(grid, "w", "width", rect.size.x)
+			_add_number_field(grid, "h", "height", rect.size.y)
+		"rect2i":
+			var recti: Rect2i = initial if initial is Rect2i else Rect2i()
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "x", "x", recti.position.x, true)
+			_add_number_field(grid, "y", "y", recti.position.y, true)
+			_add_number_field(grid, "w", "width", recti.size.x, true)
+			_add_number_field(grid, "h", "height", recti.size.y, true)
+		"transform2d":
+			var transform: Transform2D = initial if initial is Transform2D else Transform2D()
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "xx", "x.x", transform.x.x)
+			_add_number_field(grid, "xy", "x.y", transform.x.y)
+			_add_number_field(grid, "yx", "y.x", transform.y.x)
+			_add_number_field(grid, "yy", "y.y", transform.y.y)
+			_add_number_field(grid, "ox", "origin.x", transform.origin.x)
+			_add_number_field(grid, "oy", "origin.y", transform.origin.y)
+		"transform3d":
+			var transform: Transform3D = initial if initial is Transform3D else Transform3D()
+			var grid: GridContainer = _make_number_grid()
+			_add_number_field(grid, "xx", "basis.x.x", transform.basis.x.x)
+			_add_number_field(grid, "xy", "basis.x.y", transform.basis.x.y)
+			_add_number_field(grid, "xz", "basis.x.z", transform.basis.x.z)
+			_add_number_field(grid, "yx", "basis.y.x", transform.basis.y.x)
+			_add_number_field(grid, "yy", "basis.y.y", transform.basis.y.y)
+			_add_number_field(grid, "yz", "basis.y.z", transform.basis.y.z)
+			_add_number_field(grid, "zx", "basis.z.x", transform.basis.z.x)
+			_add_number_field(grid, "zy", "basis.z.y", transform.basis.z.y)
+			_add_number_field(grid, "zz", "basis.z.z", transform.basis.z.z)
+			_add_number_field(grid, "ox", "origin.x", transform.origin.x)
+			_add_number_field(grid, "oy", "origin.y", transform.origin.y)
+			_add_number_field(grid, "oz", "origin.z", transform.origin.z)
+		_:
+			var text: String = ""
+			if initial != null:
+				text = Values.value_to_text(initial)
+			_add_line_field("value", "variant text", text)
+			_add_value_hint("Fallback text uses Godot variant syntax, for example Vector2(1, 2).")
+
+
+func _make_number_grid() -> GridContainer:
+	var grid: GridContainer = GridContainer.new()
+	grid.columns = 4
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_value_editor_container.add_child(grid)
+	return grid
+
+
+func _add_number_field(
+	grid: GridContainer, key: String, title: String, initial: float, integer: bool = false
+) -> void:
+	var label: Label = Label.new()
+	label.text = title
+	grid.add_child(label)
+	var spin: SpinBox = SpinBox.new()
+	spin.min_value = -1000000000.0
+	spin.max_value = 1000000000.0
+	spin.step = 1.0 if integer else 0.001
+	spin.allow_greater = true
+	spin.allow_lesser = true
+	spin.value = initial
+	spin.custom_minimum_size = Vector2(92, 0)
+	spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(spin)
+	_value_fields[key] = spin
+
+
+func _add_line_field(key: String, title: String, initial: String) -> void:
+	var row: HBoxContainer = HBoxContainer.new()
+	_value_editor_container.add_child(row)
+	var label: Label = Label.new()
+	label.text = title
+	row.add_child(label)
+	var line: LineEdit = LineEdit.new()
+	line.text = initial
+	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(line)
+	_value_fields[key] = line
+
+
+func _extract_edited_value() -> Dictionary:
+	var kind: String = str(_value_fields.get("kind", ""))
+	match kind:
+		"bool":
+			return {"ok": true, "value": (_value_fields["value"] as CheckBox).button_pressed}
+		"int":
+			return {"ok": true, "value": int((_value_fields["value"] as SpinBox).value)}
+		"float":
+			return {"ok": true, "value": float((_value_fields["value"] as SpinBox).value)}
+		"string":
+			return {"ok": true, "value": (_value_fields["value"] as LineEdit).text}
+		"vector2":
+			return {"ok": true, "value": Vector2(_number_field("x"), _number_field("y"))}
+		"vector3":
+			return {"ok": true, "value": Vector3(
+				_number_field("x"), _number_field("y"), _number_field("z")
+			)}
+		"vector4":
+			return {"ok": true, "value": Vector4(
+				_number_field("x"), _number_field("y"), _number_field("z"), _number_field("w")
+			)}
+		"color":
+			return {"ok": true, "value": (_value_fields["value"] as ColorPickerButton).color}
+		"rect2":
+			return {"ok": true, "value": Rect2(
+				Vector2(_number_field("x"), _number_field("y")),
+				Vector2(_number_field("w"), _number_field("h"))
+			)}
+		"rect2i":
+			return {"ok": true, "value": Rect2i(
+				Vector2i(int(_number_field("x")), int(_number_field("y"))),
+				Vector2i(int(_number_field("w")), int(_number_field("h")))
+			)}
+		"transform2d":
+			var transform: Transform2D = Transform2D()
+			transform.x = Vector2(_number_field("xx"), _number_field("xy"))
+			transform.y = Vector2(_number_field("yx"), _number_field("yy"))
+			transform.origin = Vector2(_number_field("ox"), _number_field("oy"))
+			return {"ok": true, "value": transform}
+		"transform3d":
+			var basis: Basis = Basis()
+			basis.x = Vector3(_number_field("xx"), _number_field("xy"), _number_field("xz"))
+			basis.y = Vector3(_number_field("yx"), _number_field("yy"), _number_field("yz"))
+			basis.z = Vector3(_number_field("zx"), _number_field("zy"), _number_field("zz"))
+			var origin: Vector3 = Vector3(
+				_number_field("ox"), _number_field("oy"), _number_field("oz")
+			)
+			return {"ok": true, "value": Transform3D(basis, origin)}
+		_:
+			if not _value_fields.has("value"):
+				return {"ok": false, "error": "No value editor is available"}
+			var storage_type: int = int(_value_fields.get("storage_type", -1))
+			return Values.parse_text_value(storage_type, (_value_fields["value"] as LineEdit).text)
+
+
+func _number_field(key: String) -> float:
+	return float((_value_fields[key] as SpinBox).value)
+
+
+func _on_composition_action_pressed() -> void:
+	if _inspected_entry.is_empty() or not _can_edit_selected_entity():
+		return
+	var component_id: int = int(_inspected_entry.get("component_id", 0))
+	var present: bool = bool(_inspected_entry.get("present", false))
+	if present:
+		if _has_staged_operation("remove", component_id):
+			_remove_staged_operations(component_id, ["remove"])
+		else:
+			_remove_staged_operations(component_id, ["set"])
+			_stage_operation({"op": "remove", "component_id": component_id})
+	else:
+		if _has_staged_operation("add", component_id):
+			_remove_staged_operations(component_id, ["add"])
+			_remove_staged_operations(component_id, ["set"])
+		else:
+			_stage_operation({"op": "add", "component_id": component_id})
+	_after_staged_operations_changed()
+
+
+func _on_stage_set_pressed() -> void:
+	if _inspected_entry.is_empty() or not _can_edit_selected_entity():
+		return
+	var component_id: int = int(_inspected_entry.get("component_id", 0))
+	if str(_inspected_entry.get("kind", "")) != "component":
+		_set_status("Tags cannot have set-value operations")
+		return
+	var storage_type: int = int(_inspected_entry.get("storage_type", -1))
+	if not Values.is_editable_storage_type(storage_type):
+		_set_status("This storage type is read-only in iteration 2")
+		return
+	if _has_staged_operation("remove", component_id):
+		_set_status("Cannot stage set for a component/tag that is staged for removal")
+		return
+	var present: bool = bool(_inspected_entry.get("present", false))
+	if not present and not _has_staged_operation("add", component_id):
+		_set_status("Stage Add before staging a set value for a missing component")
+		return
+	var extracted: Dictionary = _extract_edited_value()
+	if not bool(extracted.get("ok", false)):
+		_set_status("Invalid value: %s" % str(extracted.get("error", "parse error")))
+		return
+	_remove_staged_operations(component_id, ["set"])
+	_stage_operation({
+		"op": "set",
+		"component_id": component_id,
+		"value": extracted.get("value"),
+	})
+	_set_status("Staged set value for component %d" % component_id)
+	_after_staged_operations_changed()
+
+
+func _stage_operation(operation: Dictionary) -> void:
+	if _staged_operations.is_empty():
+		_staged_entity_id = _selected_entity_id
+	_staged_operations.append(operation.duplicate(true))
+
+
+func _remove_staged_operations(component_id: int, operation_names: Array) -> void:
+	for index in range(_staged_operations.size() - 1, -1, -1):
+		var operation: Dictionary = _staged_operations[index]
+		if int(operation.get("component_id", 0)) != component_id:
+			continue
+		if operation_names.has(str(operation.get("op", ""))):
+			_staged_operations.remove_at(index)
+
+
+func _has_staged_operation(operation_name: String, component_id: int) -> bool:
+	for operation in _staged_operations:
+		if str(operation.get("op", "")) != operation_name:
+			continue
+		if int(operation.get("component_id", 0)) == component_id:
+			return true
+	return false
+
+
+func _after_staged_operations_changed() -> void:
+	if _staged_operations.is_empty():
+		_staged_entity_id = 0
+	_rebuild_value_editor()
+	_update_mutation_controls()
+
+
+func _refresh_batch_list() -> void:
+	if _batch_list == null:
+		return
+	_batch_list.clear()
+	for index in range(_staged_operations.size()):
+		var operation: Dictionary = _staged_operations[index]
+		var item_index: int = _batch_list.item_count
+		_batch_list.add_item(_describe_operation(operation))
+		_batch_list.set_item_metadata(item_index, index)
+	var warning: String = _batch_final_removal_warning()
+	_batch_warning_label.visible = not warning.is_empty()
+	_batch_warning_label.text = warning
+	var has_operations: bool = not _staged_operations.is_empty()
+	var can_use_batch: bool = has_operations and not _mutation_inflight and _can_edit_selected_entity()
+	_apply_batch_button.disabled = not can_use_batch
+	_discard_batch_button.disabled = not has_operations or _mutation_inflight
+	_remove_staged_operation_button.disabled = (
+		not has_operations or _mutation_inflight or _batch_list.get_selected_items().is_empty()
+	)
+
+
+func _describe_operation(operation: Dictionary) -> String:
+	var component_id: int = int(operation.get("component_id", 0))
+	var entry_name: String = "id %d" % component_id
+	var schema_entry: Dictionary = _schema_entry_for_id(component_id)
+	if not schema_entry.is_empty():
+		entry_name = str(schema_entry.get("name", entry_name))
+	elif not _inspected_entry.is_empty():
+		if int(_inspected_entry.get("component_id", 0)) == component_id:
+			entry_name = str(_inspected_entry.get("name", entry_name))
+	match str(operation.get("op", "")):
+		"add":
+			return "add %s (%d)" % [entry_name, component_id]
+		"remove":
+			return "remove %s (%d)" % [entry_name, component_id]
+		"set":
+			var value_text: String = Values.value_to_text(operation.get("value", null))
+			return "set %s (%d) = %s" % [entry_name, component_id, Utils.clip_text(value_text, 96)]
+		_:
+			return "unknown operation"
+
+
+func _schema_entry_for_id(component_id: int) -> Dictionary:
+	for entry_variant in _schema_entries:
+		var entry: Dictionary = entry_variant
+		if int(entry.get("id", 0)) == component_id:
+			return entry
+	return {}
+
+
+func _batch_final_removal_warning() -> String:
+	if _staged_operations.is_empty() or _current_entity_snapshot.is_empty():
+		return ""
+	var present: Dictionary[int, bool] = {}
+	for id_variant in _current_entity_snapshot.get("archetype_component_ids", []):
+		present[int(id_variant)] = true
+	var has_remove: bool = false
+	for operation in _staged_operations:
+		var component_id: int = int(operation.get("component_id", 0))
+		match str(operation.get("op", "")):
+			"add":
+				present[component_id] = true
+			"remove":
+				present[component_id] = false
+				has_remove = true
+	var final_count: int = 0
+	for is_present in present.values():
+		if bool(is_present):
+			final_count += 1
+	if has_remove and final_count == 0:
+		return FINAL_REMOVAL_WARNING
+	return ""
+
+
+func _on_batch_item_selected(_index: int) -> void:
+	_remove_staged_operation_button.disabled = _staged_operations.is_empty() or _mutation_inflight
+
+
+func _on_remove_staged_operation_pressed() -> void:
+	var selected: PackedInt32Array = _batch_list.get_selected_items()
+	if selected.is_empty():
+		return
+	var operation_index: int = int(_batch_list.get_item_metadata(selected[0]))
+	if operation_index < 0 or operation_index >= _staged_operations.size():
+		return
+	var removed: Dictionary = _staged_operations[operation_index]
+	_staged_operations.remove_at(operation_index)
+	if str(removed.get("op", "")) == "add":
+		var component_id: int = int(removed.get("component_id", 0))
+		var was_present: bool = false
+		for id_variant in _current_entity_snapshot.get("archetype_component_ids", []):
+			if int(id_variant) == component_id:
+				was_present = true
+		if not was_present:
+			_remove_staged_operations(component_id, ["set"])
+	_set_status("Removed staged operation")
+	_after_staged_operations_changed()
+
+
+func _on_apply_batch_pressed() -> void:
+	if _staged_operations.is_empty():
+		return
+	if not _batch_final_removal_warning().is_empty():
+		_destroy_confirmation.popup_centered()
+		return
+	_apply_staged_batch_now()
+
+
+func _apply_staged_batch_now() -> void:
+	if _staged_operations.is_empty() or _mutation_inflight:
+		return
+	if not _can_edit_selected_entity():
+		_set_status("Cannot apply mutation: selected entity is not alive and inspectable")
+		return
+	var request_id: int = _send_request("apply_entity_mutation", {
+		"world_id": _active_world_id,
+		"entity_id": _selected_entity_id,
+		"operations": _staged_operations.duplicate(true),
+	})
+	if request_id == 0:
+		_set_status("Cannot apply mutation: debugger session is inactive")
+		return
+	_mutation_inflight = true
+	_set_status("Mutation batch sent; waiting for deferred validation/commit…")
+	_update_mutation_controls()
+
+
+func _on_discard_batch_pressed() -> void:
+	if _mutation_inflight:
+		return
+	_staged_operations.clear()
+	_staged_entity_id = 0
+	_set_status("Discarded staged mutation batch")
+	_after_staged_operations_changed()
+
+
+func _handle_apply_mutation_response(payload: Dictionary) -> void:
+	_mutation_inflight = false
+	var entity_id: int = int(payload.get("entity_id", _selected_entity_id))
+	var warnings: Array = payload.get("warnings", [])
+	var warning_suffix: String = ""
+	if not warnings.is_empty():
+		warning_suffix = " Warning: " + "; ".join(warnings)
+	_set_status("Mutation batch committed (no rollback guarantee).%s" % warning_suffix)
+	_staged_operations.clear()
+	_staged_entity_id = 0
+	_after_staged_operations_changed()
+	if entity_id == _selected_entity_id:
+		_request_selected_entity_snapshot()
+
+
+func _handle_mutation_error_response(response: Dictionary) -> void:
+	_mutation_inflight = false
+	_update_mutation_controls()
 
 
 func _add_tree_row(parent: TreeItem, key: String, value: String) -> TreeItem:
