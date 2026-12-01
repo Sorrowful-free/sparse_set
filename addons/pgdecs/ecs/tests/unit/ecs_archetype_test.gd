@@ -1,6 +1,14 @@
 extends GutTest
 class_name ECSArchetypeTest
 
+func test_get_component_ids_returns_copy() -> void:
+	var component_ids: PackedInt64Array = PackedInt64Array([3, 7, 11])
+	var arch: ECSArchetype = ECSArchetype.new(PackedInt64Array([1]), component_ids)
+	var copy: PackedInt64Array = arch.get_component_ids()
+	assert_eq(copy, component_ids)
+	copy[0] = 99
+	assert_eq(arch.get_component_ids()[0], 3)
+
 func test_add_has_remove_entity() -> void:
 	var bits: PackedInt64Array = PackedInt64Array([1])
 	var component_ids: PackedInt64Array = PackedInt64Array([1])

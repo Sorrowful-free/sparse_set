@@ -1,5 +1,8 @@
 {
-  "dirs": ["res://addons/pgdecs/ecs/tests/unit"],
+  "dirs": [
+    "res://addons/pgdecs/ecs/tests/unit",
+    "res://addons/pgdecs_debugger/tests/unit"
+  ],
   "include_subdirs": false,
   "prefix": "",
   "suffix": "_test.gd",

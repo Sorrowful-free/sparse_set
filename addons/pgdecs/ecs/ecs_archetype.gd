@@ -34,6 +34,10 @@ func _init(bits: PackedInt64Array, component_ids: PackedInt64Array) -> void:
 func get_bitmask() -> ECSBitMask:
 	return _bitmask
 
+## Копия нормализованного состава архетипа для read-only инспекторов и tooling.
+func get_component_ids() -> PackedInt64Array:
+	return _component_ids.duplicate()
+
 func get_live_count() -> int:
 	return _live_count
 
