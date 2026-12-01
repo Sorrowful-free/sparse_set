@@ -84,33 +84,406 @@ Creation behavior является opt-in не только на уровне co
 
 Типичный случай: только один root Node-компонент должен создавать/acquire объект. Остальные Node-компоненты entity являются дочерними узлами уже созданной иерархии и не должны создаваться независимо.
 
-Поэтому:
+Поэтому lifecycle разделяется на две роли:
 
-- lifecycle регистрируется только для тех component ids, которым нужен ownership behavior;
+- **owner/factory lifecycle** для root Node: создаёт/acquire'ит объект и освобождает его;
+- **resolver lifecycle** для child Node: находит существующий объект внутри root-owned hierarchy, но не владеет им.
+
+Правила:
+
 - `on_create` по умолчанию просто возвращает `initial_value`;
 - `on_destroy` по умолчанию ничего не делает;
-- для дочерних узлов обычно вообще не регистрируется lifecycle;
+- lifecycle регистрируется только для тех component ids, которым нужен automatic create/resolve/destroy behavior;
+- child component может вообще не иметь lifecycle и заполняться игровой bind system, либо использовать `ECSNodePathLifecycle` как resolver;
 - существование handler без переопределённых методов допустимо, но бессмысленно и может получать debug warning.
 
 Пример composition:
 
 ```text
-VISUAL_ROOT  -> managed Node2D, создаётся/освобождается lifecycle
-SPRITE       -> unmanaged Sprite2D, найден в иерархии VISUAL_ROOT
-ANIMATION    -> unmanaged AnimationPlayer, найден в иерархии VISUAL_ROOT
-HITBOX       -> unmanaged Area2D, найден в иерархии VISUAL_ROOT
+VISUAL_ROOT  -> owner/factory Node2D lifecycle, создаёт/освобождает корневую иерархию
+SPRITE       -> resolver lifecycle, NodePath "Sprite2D" внутри VISUAL_ROOT
+ANIMATION    -> resolver lifecycle, NodePath "AnimationPlayer" внутри VISUAL_ROOT
+HITBOX       -> unmanaged borrowed Area2D, заполняется игровой bind system вручную
 ```
 
-Только `VISUAL_ROOT` получает lifecycle. Остальные components хранят references внутри root-owned hierarchy.
+## Создание root Node из PackedScene
+
+`PACKED_SCENE` как component storage type остаётся вне lifecycle scope. Но `PackedScene` может быть **factory configuration** внутри Node lifecycle. Это разные роли:
+
+- `PACKED_SCENE` component означает, что сама сцена хранится как значение в ECS;
+- `ECSPackedSceneNodeLifecycle` означает, что сцена хранится в handler/registration и используется только для instantiate root Node.
+
+Для простого случая промежуточный `PACKED_SCENE` component больше не нужен.
+
+### Static scene для component id
+
+Если component id семантически привязан к одной сцене, например `PLAYER_VISUAL_ROOT`, можно зарегистрировать reusable lifecycle:
+
+```gdscript
+class_name ECSPackedSceneNodeLifecycle extends ECSNodeLifecycle
+
+enum ReleaseMode {
+    QUEUE_FREE,
+    FREE,
+}
+
+@export var scene: PackedScene
+@export var root_path: NodePath
+@export var attach_to_world_if_no_parent: bool = true
+@export var release_mode: ReleaseMode = ReleaseMode.QUEUE_FREE
+
+func on_create(
+    ctx: ECSNodeLifecycleContext,
+    initial_value: Node
+) -> Node:
+    if initial_value != null:
+        return initial_value
+    if scene == null:
+        push_error("ECSPackedSceneNodeLifecycle: scene is not set")
+        return null
+    var node: Node = scene.instantiate()
+    if node == null:
+        push_error("ECSPackedSceneNodeLifecycle: scene did not instantiate a Node")
+        return null
+    var parent: Node = resolve_root_node(ctx)
+    if parent != null and node.get_parent() == null:
+        parent.add_child(node)
+    return node
+
+func on_destroy(
+    _ctx: ECSNodeLifecycleContext,
+    value: Node
+) -> void:
+    if value == null or not is_instance_valid(value):
+        return
+    match release_mode:
+        ReleaseMode.FREE:
+            value.free()
+        _:
+            value.queue_free()
+
+func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+    if ctx.world == null:
+        return null
+    if not root_path.is_empty():
+        return ctx.world.get_node_or_null(root_path)
+    if attach_to_world_if_no_parent:
+        return ctx.world
+    return null
+```
+
+Это baseline implementation для самого простого случая: один component id → один PackedScene → instantiate → attach → later queue_free/free. Он может жить в core как convenience implementation или в examples как рекомендуемый adapter. Предпочтительнее core-convenience только если API стабилизируется; иначе сначала examples.
+
+### Pool-backed scene
+
+Для pooled nodes lifecycle не должен instantiate напрямую и не должен знать, какая именно `PackedScene` используется. Он получает уже настроенный pool параметром:
+
+```gdscript
+class_name ECSNodePoolLifecycle extends ECSNodeLifecycle
+
+@export var node_pool: ECSNodePool
+@export var root_path: NodePath
+```
+
+Пул настраивается отдельно и должен оставаться очень простым runtime-service объектом:
+
+```gdscript
+class_name ECSNodePool extends Resource
+
+@export var node_scene: PackedScene
+
+var _free_nodes: Array[Node] = []
+
+func acquire() -> Node:
+    while not _free_nodes.is_empty():
+        var reused: Node = _free_nodes.pop_back()
+        if is_instance_valid(reused):
+            return reused
+    if node_scene != null:
+        return node_scene.instantiate()
+    return null
+
+func release(node: Node) -> void:
+    if node == null or not is_instance_valid(node):
+        return
+    if node.get_parent() != null:
+        node.get_parent().remove_child(node)
+    _free_nodes.append(node)
+
+func clear() -> void:
+    for node: Node in _free_nodes:
+        if is_instance_valid(node):
+            node.free()
+    _free_nodes.clear()
+```
+
+Это тот же минимальный contract, который уже показан в example `ECSNodePool`: pool умеет только instantiate при первом acquire и переиспользовать освобождённые nodes. Он не знает про ECS, entity ids, component ids или lifecycle hooks.
+
+Lifecycle становится тонким adapter'ом:
+
+```gdscript
+func on_create(
+    ctx: ECSNodeLifecycleContext,
+    initial_value: Node
+) -> Node:
+    if initial_value != null:
+        return initial_value
+    var node: Node = node_pool.acquire()
+    var parent: Node = resolve_root_node(ctx)
+    if parent != null and node != null and node.get_parent() == null:
+        parent.add_child(node)
+    return node
+
+func on_destroy(
+    _ctx: ECSNodeLifecycleContext,
+    value: Node
+) -> void:
+    if value != null:
+        node_pool.release(value)
+```
+
+То есть `PackedScene` используется внутри `ECSNodePool.acquire()` как factory, а lifecycle отвечает только за attach/detach ownership.
+
+#### Правила простого пула
+
+- pool instantiate'ит node только когда нет reusable instance;
+- pool переиспользует root node вместе со всей child hierarchy;
+- `acquire()` не attach'ит node в дерево — это делает lifecycle;
+- `release()` отсоединяет node от parent и кладёт в free list;
+- pool не знает про ECS и не хранит per-entity state;
+- pool не сбрасывает gameplay state автоматически;
+- state reset выполняется gameplay/sync systems или custom lifecycle после acquire;
+- pool может пропускать invalid instances, но не пытается умно восстанавливать scene state;
+- `clear()` освобождает только закэшированные free nodes и должен вызываться игрой при teardown/reset world, если cached nodes больше не нужны.
+
+Важно: pool — это runtime state, а не чистая configuration. Вопрос sharing/isolation решается composition root мира, а не lifecycle hook. При правильном pipeline каждый world получает собственную конфигурацию registry strategy/dependencies/pool. Sharing одного pool instance между worlds допустим только при сознательном global visual pool design.
+
+#### Pool и child NodePath lifecycle
+
+Child resolver не зависит от того, как root был создан. Для него нет разницы:
+
+- root instantiated напрямую из `PackedScene`;
+- root получен из pool;
+- root передан через adopt pattern.
+
+Если root hierarchy уже содержит `Sprite2D`, `AnimationPlayer`, `Area2D` и т.д., `ECSNodePathLifecycle` резолвит их одинаково. При release root node в pool вся hierarchy сохраняется и может быть переиспользована вместе с ним.
+
+#### Dynamic scene selection с пулами
+
+Один простой pool обслуживает одну `node_scene`. Если generic `VISUAL_ROOT` используется разными entity types, custom lifecycle может выбирать нужный pool из catalog по уже записанному scene id:
+
+```text
+VISUAL_SCENE_ID -> ORC -> orc_pool.acquire()
+VISUAL_SCENE_ID -> ELF -> elf_pool.acquire()
+```
+
+Catalog и mapping принадлежат игре. Core не делает universal pool registry в первой версии.
+
+### Dynamic scene per entity
+
+Важное ограничение: fixed `ECSPackedSceneNodeLifecycle` подходит только когда один component id всегда использует одну сцену. В реальной игре generic `VISUAL_ROOT` часто используется разными entity types с разными PackedScene.
+
+Первая версия поддерживает два рабочих паттерна.
+
+#### Паттерн A: data-first late add
+
+Entity создаётся без visual root component. Сначала записываются factory data, затем component добавляется:
+
+```gdscript
+var entity_id := buf.create_entity([
+    ExampleIds.POSITION,
+    ExampleIds.VISUAL_SCENE_ID,
+])
+buf.set_component(entity_id, ExampleIds.VISUAL_SCENE_ID, EnemySceneIds.ORC)
+buf.add_component(entity_id, ExampleIds.VISUAL_ROOT)
+```
+
+Custom lifecycle в `on_create` читает уже записанный `VISUAL_SCENE_ID`, выбирает PackedScene или нужный pool из своего catalog/service и возвращает instance.
+
+Это работает только если команды действительно выполняются в таком порядке. Поэтому правило первой версии:
+
+- если scene зависит от per-entity данных, visual component добавляется **после** записи этих данных;
+- visual component не включается в исходный `create_entity` composition;
+- каталог сцен принадлежит lifecycle/service, а не core.
+
+#### Паттерн B: spawn-intent component + adopt
+
+Можно сохранить текущий паттерн с per-entity `PACKED_SCENE` component:
+
+1. entity хранит `PACKED_SCENE` как spawn intent/data;
+2. game-specific instantiate system создаёт Node;
+3. system вызывает `add_component(entity, VISUAL_ROOT, node)`;
+4. lifecycle получает этот Node как `initial_value` и либо adopt'ит его, либо только управляет последующим destroy;
+5. `PACKED_SCENE` component удаляется как раньше.
+
+Это лучше для сложных случаев: async loading, custom positioning перед attach, validation, scene variants, non-pooled specialty logic. В этом паттерне lifecycle не обязан уметь выбирать сцену сам.
+
+### Почему нет универсального automatic dynamic factory в первой версии
+
+Чтобы core сам выбирал PackedScene per entity, ему нужен дополнительный contract:
+
+- где лежит scene id/path/resource;
+- когда этот data component уже инициализирован;
+- как resolver выбирает PackedScene;
+- что делать при missing/invalid scene;
+- нужно ли pooling;
+- куда attach node;
+- как обрабатывать async loading.
+
+Это уже не lifecycle hook, а полноценная spawn/factory subsystem. В первую версию она не входит.
+
+### Initial transform и ordering
+
+Если visual component входит в исходный `create_entity` composition, `on_create` может выполниться до того, как blueprint запишет `POSITION` или другие initial values. Поэтому lifecycle не должен рассчитывать на final ECS state.
+
+Допустимые стратегии:
+
+- root Node создаётся сразу, а position синхронизируется обычной NodeSyncSystem до render;
+- для точного initial positioning используется data-first late add;
+- сложная initialization остаётся в game-specific instantiate system.
+
+### Failure semantics
+
+Godot/PGDECS используют soft errors через `push_error`, а не exceptions. Первая версия не делает rollback component membership при failed instantiation.
+
+Рекомендуемый contract:
+
+- invalid/missing scene — `push_error`;
+- wrong root type — `push_error`;
+- handler может вернуть `null`, но это degraded state;
+- debug validation должна отлавливать такие случаи как можно раньше;
+- transactional rollback create/add не входит в первую версию.
+
+### Performance warning
+
+`PackedScene.instantiate()` синхронный и может быть дорогим. В synchronous lifecycle стоимость попадает в command buffer flush. Для mass spawn это может создать frame spike.
+
+Первая версия принимает это ограничение. Deferred instantiation queue, async loading и batch instantiate являются future work.
+
+## Resolver lifecycle для child Node через NodePath
+
+Дочерние Node-компоненты могут использовать похожий lifecycle, но вместо `PackedScene` источником является `NodePath` внутри уже существующей hierarchy.
+
+Это не ownership lifecycle: resolver не создаёт и не освобождает child Node. Он только находит borrowed reference и записывает её в component storage.
+
+### Unified `root_node` semantics
+
+Для обоих подходов нужен conceptual `root_node`, но его нельзя надёжно хранить как exported `Node` в Resource: Node принадлежит конкретной сцене/world и не является переносимым configuration object. Поэтому предлагается виртуальный resolver:
+
+```gdscript
+func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node
+```
+
+Semantics зависит от lifecycle type:
+
+- для `ECSPackedSceneNodeLifecycle` это **parent/container**, куда instantiate result кладётся в дереве;
+- для `ECSNodePathLifecycle` это **search root**, внутри которого ищется child по `NodePath`.
+
+Игровой handler может переопределять `resolve_root_node` полностью. Convenience implementations используют предсказуемые default strategies, но не заставляют сериализовать scene Node в Resource.
+
+### `ECSNodePathLifecycle`
+
+Пример target API:
+
+```gdscript
+class_name ECSNodePathLifecycle extends ECSNodeLifecycle
+
+@export var root_component_id: int = 0
+@export var child_path: NodePath
+@export var required: bool = true
+
+func on_create(
+    ctx: ECSNodeLifecycleContext,
+    initial_value: Node
+) -> Node:
+    if initial_value != null:
+        return initial_value
+    var root_node: Node = resolve_root_node(ctx)
+    if root_node == null:
+        if required:
+            push_error("ECSNodePathLifecycle: root node is unavailable")
+        return null
+    if child_path.is_empty():
+        if required:
+            push_error("ECSNodePathLifecycle: child_path is empty")
+        return null
+    var node: Node = root_node.get_node_or_null(child_path)
+    if node == null and required:
+        push_error(
+            "ECSNodePathLifecycle: node not found at path '%s'" % child_path
+        )
+    return node
+
+func on_destroy(
+    _ctx: ECSNodeLifecycleContext,
+    _value: Node
+) -> void:
+    # Child Node является borrowed reference: его lifetime принадлежит root hierarchy.
+    pass
+
+func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+    if root_component_id == 0 or ctx.ecs == null:
+        return null
+    if not ctx.ecs.has_component(ctx.entity_id, root_component_id):
+        return null
+    var component_array: ECSComponentBaseArray = ctx.ecs.get_component_array(root_component_id)
+    if component_array == null:
+        return null
+    return component_array.get_component(ctx.entity_id) as Node
+```
+
+Этот API требует либо dynamic `get_component` call, либо маленький additive generic accessor в `ECSManager`. Это надо решить при реализации. Для чистого core API предпочтителен explicit generic accessor, потому что generated typed methods не являются базовым контрактом.
+
+### Ordering для root + child lifecycle
+
+Если `VISUAL_ROOT` и `SPRITE` оба включены в исходный `create_entity` composition, порядок lifecycle hooks определяется порядком component ids в archetype, а не dependency order. Child hook может выполниться до создания root Node. Поэтому automatic NodePath resolution требует ordered late add:
+
+```gdscript
+var entity_id := buf.create_entity([
+    ExampleIds.POSITION,
+])
+buf.add_component(entity_id, ExampleIds.VISUAL_ROOT)
+buf.add_component(entity_id, ExampleIds.SPRITE)
+buf.add_component(entity_id, ExampleIds.ANIMATION)
+```
+
+Command buffer выполняет add root раньше add child. Root `on_create` создаёт hierarchy, затем child `on_create` уже может найти в ней NodePath.
+
+Если root сам зависит от factory data, порядок расширяется:
+
+```gdscript
+var entity_id := buf.create_entity([
+    ExampleIds.POSITION,
+    ExampleIds.VISUAL_SCENE_ID,
+])
+buf.set_component(entity_id, ExampleIds.VISUAL_SCENE_ID, EnemySceneIds.ORC)
+buf.add_component(entity_id, ExampleIds.VISUAL_ROOT)
+buf.add_component(entity_id, ExampleIds.SPRITE)
+buf.add_component(entity_id, ExampleIds.ANIMATION)
+```
+
+Правило первой версии:
+
+- dependency order задаётся порядком команд в game/blueprint code;
+- core не сортирует lifecycle hooks по dependency graph;
+- child NodePath components не должны входить в исходный create composition, если их root ещё не существует;
+- future `owner_component_id` metadata может позволить validation или automatic ordering, но не входит в первую версию.
+
+### Child destroy semantics
+
+`ECSNodePathLifecycle.on_destroy` обычно no-op, потому что child Node принадлежит root hierarchy. При destroy entity root lifecycle освобождает всю hierarchy, а child references просто очищаются из storage.
+
+Если child ссылается на Node вне root-owned hierarchy или имеет собственный ownership contract, нужен custom lifecycle, а не baseline resolver.
 
 ### Ownership правило для иерархии
 
-Если root Node-owned hierarchy содержит дочерние Node-компоненты, ownership принадлежит root lifecycle. Дочерние components не должны independently release/free свои значения.
+Если root Node-owned hierarchy содержит дочерние Node-компоненты, ownership принадлежит root lifecycle. Дочерние components не должны independently release/free свои значения, даже если используют `ECSNodePathLifecycle` для automatic resolution.
 
 Обязательные правила первой версии:
 
 - child Node components считаются borrowed references;
 - root lifecycle управляет всей иерархией целиком;
+- `ECSNodePathLifecycle` только резолвит references и по умолчанию ничего не делает в `on_destroy`;
 - при удалении root component gameplay должен удалять dependent child components в том же logical batch или гарантировать, что они больше не используются;
 - destroy entity удаляет всю composition целиком, поэтому borrowed child references не требуют отдельного release;
 - debugger mutation должен особенно аккуратно показывать такие reference removals, потому что generic ECS не знает parent-child dependency между component ids.
@@ -144,7 +517,38 @@ var reason: Reason
 
 ## Регистрация
 
+### Composition root обязателен для нормального pipeline
+
+Нормальный путь разработчика — не ручные вызовы `ECSManager.register_component`, а полный pipeline регистрации через `ECSWorldProfile` и `ECSComponentRegistryStrategy`.
+
+Эта пара выступает composition root конкретного world template:
+
+- profile/strategy описывают schema;
+- game-specific dependencies создают или содержат pools;
+- registry strategy создаёт/настраивает lifecycle adapters;
+- lifecycle adapters получают pools как dependencies;
+- `ECSWorld` применяет эту композицию при `apply_profile`.
+
+Это позволяет создавать разные миры «по шаблону» с разными pools:
+
+```text
+World A -> Profile A -> Registry Strategy A -> visual pool A -> lifecycle A
+World B -> Profile B -> Registry Strategy B -> visual pool B -> lifecycle B
+```
+
+Правило первой версии:
+
+- lifecycle/pool wiring принадлежит composition root;
+- low-level `ECSManager.register_component` остаётся для unit tests, bootstrap и специальных случаев;
+- если developer переиспользует один и тот же profile/strategy/pool instance между worlds, это conscious sharing, а не проблема lifecycle core;
+- если нужны isolated pools, composition root каждого world должен создавать или получать свой pool instance;
+- pool lifetime управляется тем же composition root/game dependencies, который владеет world teardown/reset.
+
+Это устраняет необходимость встроенного pool registry или global singleton в core.
+
 ### Низкоуровневый API
+
+Это API для unit tests, bootstrap и special cases. Оно не является рекомендуемым gameplay pipeline: обычная регистрация идёт через composition root выше.
 
 Расширить `ECSManager.register_component` optional параметром:
 
@@ -170,6 +574,8 @@ func register_component(
 Для проверки «storage type является Node-derived» потребуется центральная metadata table или codegen support. Не следует hardcode разрозненные списки в нескольких местах.
 
 ### Registry strategy API
+
+Registry strategy является composition root для schema и lifecycle wiring конкретного мира. Он не только возвращает storage types, но и собирает lifecycle adapters с уже настроенными dependencies/pools.
 
 Сейчас:
 
@@ -353,7 +759,7 @@ Intent pipeline остаётся нужным для сложного lifecycle:
 class_name ExampleNodePoolLifecycle extends ECSNodeLifecycle
 
 @export var node_pool: ECSNodePool
-@export var parent_path: NodePath
+@export var root_path: NodePath
 
 func on_create(
     ctx: ECSNodeLifecycleContext,
@@ -362,9 +768,7 @@ func on_create(
     if initial_value != null:
         return initial_value
     var node: Node2D = node_pool.acquire()
-    var parent: Node = null
-    if ctx.world != null and not parent_path.is_empty():
-        parent = ctx.world.get_node_or_null(parent_path)
+    var parent: Node = resolve_root_node(ctx)
     if parent != null and node.get_parent() == null:
         parent.add_child(node)
     return node
@@ -375,6 +779,13 @@ func on_destroy(
 ) -> void:
     if value != null:
         node_pool.release(value)
+
+func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+    if ctx.world == null:
+        return null
+    if not root_path.is_empty():
+        return ctx.world.get_node_or_null(root_path)
+    return ctx.world
 ```
 
 Registration:
@@ -390,10 +801,28 @@ func get_components() -> Dictionary[int, ECSComponent.Type]:
 func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
     return {
         ExampleIds.VISUAL_ROOT: visual_root_lifecycle,
+        ExampleIds.ANIMATION: animation_path_lifecycle,
     }
 ```
 
-`ANIMATION` остаётся unmanaged borrowed reference и заполняется отдельной bind/sync логикой из иерархии `VISUAL_ROOT`.
+`VISUAL_ROOT` использует owner/factory lifecycle. `ANIMATION` использует `ECSNodePathLifecycle` как resolver borrowed reference внутри иерархии `VISUAL_ROOT`.
+
+## Versioning и release requirements
+
+Эта функция является additive runtime API, но меняет публичный способ регистрации Node-компонентов и добавляет новый lifecycle contract. Поэтому вместе с реализацией поднимается minor version PGDECS runtime:
+
+```text
+2.6.3 -> 2.7.0
+```
+
+Реализация не считается завершённой без release paperwork:
+
+- обновить `addons/pgdecs/plugin.cfg` до `2.7.0`;
+- обновить root `README.md`, где указана current version;
+- добавить запись `## [2.7.0]` в `addons/pgdecs/ecs/CHANGELOG.md`;
+- обновить `CHEATSHEET.md`, `FRAMEWORK.md`, `OBJECT_COMPONENTS.md`, `INTENT_PIPELINE.md`, `AGENTS.md` и при необходимости `MIGRATION.md`;
+- явно указать в changelog, что API additive, но lifecycle ownership contract меняет рекомендуемый способ управления Node references;
+- задокументировать, что intent pipeline остаётся для сложного asynchronous lifecycle.
 
 ## План реализации
 
@@ -427,23 +856,38 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 2. Не выполнять отдельный overwrite после create hook.
 3. Проверить coalescing: create+remove/add+remove не должны вызывать лишние hooks для cancelled operations.
 
-### Этап 5: hierarchy helper, optional
+### Этап 5: Node creation/resolution adapters
+
+1. Реализовать или примерно зафиксировать `ECSPackedSceneNodeLifecycle` для static scene per component id.
+2. Реализовать example `ECSNodePoolLifecycle`, где lifecycle получает уже настроенный pool параметром, а PackedScene живёт внутри pool factory.
+3. Реализовать или примерно зафиксировать `ECSNodePathLifecycle` для child Node resolution через `NodePath`.
+4. Покрыть ordered root+child late add: root создаёт hierarchy, child резолвит nodes внутри неё.
+5. Покрыть data-first late add паттерн для dynamic per-entity scene selection.
+6. Покрыть adopt-паттерн, когда game-specific instantiate system передаёт уже созданный Node через `add_component(..., node)`.
+7. Решить перед реализацией, являются ли `ECSPackedSceneNodeLifecycle` и `ECSNodePathLifecycle` core convenience API или остаются example adapters.
+
+### Этап 6: dependency metadata, optional future
 
 Не включать в первую обязательную версию, но предусмотреть следующий шаг:
 
-- helper/system для поиска child Nodes в root-owned hierarchy и записи их в dependent components;
-- например `SPRITE`, `ANIMATION`, `HITBOX` могут заполняться из `VISUAL_ROOT` через явную игровую bind system.
+- explicit `owner_component_id` или dependency metadata для child Node components;
+- validation, что child component не добавляется раньше root;
+- automatic ordering или diagnostics для root+child lifecycle;
+- возможно, helper/system для сложного поиска child Nodes, который не покрывается простым `NodePath`.
 
-Это не должен делать core автоматически без schema metadata, потому что naming/path conventions различаются между проектами.
+Первая версия вместо этого использует ordered late add и `ECSNodePathLifecycle`.
 
-### Этап 6: example и документация
+### Этап 7: example, документация и release paperwork
 
-1. Добавить example lifecycle adapter для `ECSNodePool`.
+1. Добавить example lifecycle adapters для `ECSNodePool`, `ECSPackedSceneNodeLifecycle` и `ECSNodePathLifecycle`.
 2. Обновить `OBJECT_COMPONENTS.md`, `INTENT_PIPELINE.md`, `FRAMEWORK.md`, `CHEATSHEET.md` и `AGENTS.md`.
 3. Явно описать отличие lifecycle hooks от intent pipeline.
 4. Обновить debugger docs: managed Node components больше не являются lifecycle bypass, unmanaged Node components всё ещё опасны.
+5. Поднять version до `2.7.0` в `addons/pgdecs/plugin.cfg` и root `README.md`.
+6. Добавить `## [2.7.0]` в `addons/pgdecs/ecs/CHANGELOG.md` с описанием lifecycle hooks, NodePath resolver, pool/direct PackedScene creation и ограничений первой версии.
+7. При необходимости дополнить `MIGRATION.md` рекомендациями перехода с ручного intent release на managed Node lifecycle.
 
-### Этап 7: тесты
+### Этап 8: тесты
 
 Обязательные unit tests:
 
@@ -460,8 +904,18 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 11. reentrant structural mutation в hook даёт debug error.
 12. example pool lifecycle возвращает Node в pool.
 13. specialized Node storage type, например `TIMER`, принимает correct subclass и rejects wrong subclass через type validation.
+14. static `PackedScene` lifecycle инстанцирует root Node, attach'ит к parent/world и освобождает при destroy.
+15. pool-backed lifecycle получает pool параметром, использует `PackedScene` внутри pool factory и возвращает Node в pool.
+16. dynamic data-first late add: lifecycle читает ранее записанный scene id и выбирает правильную PackedScene.
+17. adopt pattern: `add_component(..., node)` передаёт уже созданный Node, и lifecycle не создаёт второй instance.
+18. missing/invalid PackedScene даёт `push_error` и documented degraded behavior без rollback transaction.
+19. `ECSNodePathLifecycle` резолвит child Node по пути внутри root Node и не вызывает release/free в `on_destroy`.
+20. ordered root+child late add работает в одном command buffer: root hook выполняется до child hook.
+21. missing root Node или missing child path даёт `push_error`/`null` согласно configured required mode.
+22. simple pool повторно использует root node вместе с hierarchy, не attach'ит в `acquire` и отсоединяет в `release`.
+23. reused pooled Node не создаётся заново через `PackedScene.instantiate()` и не дублируется в scene tree.
 
-### Этап 8: performance validation
+### Этап 9: performance validation
 
 1. Прогнать обычный composer gates.
 2. Прогнать существующие performance tests.
@@ -471,13 +925,21 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 ## Закрытые решения
 
 - Scope первой версии: только Node-derived component values.
-- `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, generic `OBJECT`, `TWEEN` и shape Resource types не поддерживаются.
+- `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, generic `OBJECT`, `TWEEN` и shape Resource types не поддерживаются как managed component values.
+- `PackedScene` при этом разрешён как factory configuration внутри Node lifecycle или pool; это не делает `PACKED_SCENE` supported lifecycle storage type.
 - Lifecycle typing использует `Node`, а не generic `Variant`.
-- Creation behavior опционален; обычно только root Node component имеет lifecycle.
-- Child Node components внутри root-owned hierarchy являются borrowed references и обычно не имеют собственного lifecycle.
+- Creation behavior опционален; обычно только root Node component имеет owner/factory lifecycle.
+- Child Node components внутри root-owned hierarchy являются borrowed references. Они могут заполняться вручную игровой bind system или использовать `ECSNodePathLifecycle` как resolver, но не как owner.
+- `root_node` не сериализуется как scene Node в lifecycle Resource. Вместо этого lifecycle использует `resolve_root_node(ctx)`: для PackedScene это parent/container, для NodePath это search root.
 - Generated component storage classes не меняются.
 - Lifecycle подключается на уровне registered component id через schema registration.
+- Полный pipeline регистрации через profile/registry strategy является обязательным нормальным путём; strategy/profile выступают composition root конкретного world template и владеют wiring pools/lifecycles.
 - Первая версия synchronous; deferred initialization queue не входит в scope.
+- Universal automatic dynamic scene factory не входит в scope; поддерживаются fixed scene lifecycle, fixed pool lifecycle, data-first late add и adopt pattern.
+- Pool является отдельно настраиваемым runtime-service параметром lifecycle; lifecycle не hardcode'ит PackedScene в pooled mode.
+- Простой pool только instantiate'ит и переиспользует nodes; automatic gameplay state reset не входит в его contract.
+- Async loading и batch/deferred instantiate не входят в первую версию.
+- Реализация поднимает PGDECS runtime version `2.6.3 -> 2.7.0` и обязана обновить docs/changelog.
 
 ## Открытые решения перед реализацией
 
@@ -489,6 +951,14 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
    Рекомендация: документировать как unsupported в первой версии; не ломать generic setter.
 4. Нужна ли explicit metadata `owner_component_id` для dependent child Node components.
    Рекомендация: не в первой версии; сначала документированный root-ownership invariant.
+5. Где живут `ECSPackedSceneNodeLifecycle` и `ECSNodePathLifecycle`: core convenience implementation или example adapters.
+   Рекомендация: начать с example adapters, перенести в core после стабилизации root resolution/release policy.
+6. Какая root resolution policy используется по умолчанию для instantiation: attach to world, explicit root path или detached Node.
+   Рекомендация: explicit root path, fallback attach to world; detached режим только явный opt-in.
+7. Нужен ли generic typed/untyped component accessor в `ECSManager` для resolver lifecycle.
+   Рекомендация: добавить маленький additive accessor, чтобы resolver не зависел от generated method shape.
+8. Остаётся ли `ECSNodePool` example service или становится small core utility.
+   Рекомендация: пока использовать существующий example service; переносить в core только если lifecycle API станет core-stable. Pool isolation при этом не решается core, а принадлежит composition root мира.
 
 ## Связь с debugger iteration 2/3
 
