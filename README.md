@@ -153,7 +153,7 @@ Going deeper:
 - [PERFORMANCE.md](addons/pgdecs/ecs/PERFORMANCE.md) — hot path, benchmarks, change detection
 - [INTENT_PIPELINE.md](addons/pgdecs/ecs/INTENT_PIPELINE.md) — intent tags and reference components
 - [OBJECT_COMPONENTS.md](addons/pgdecs/ecs/OBJECT_COMPONENTS.md) — storage types, value/reference components
-- [CHANGELOG.md](addons/pgdecs/ecs/CHANGELOG.md) — version history (current: 2.7.0)
+- [CHANGELOG.md](addons/pgdecs/ecs/CHANGELOG.md) — version history (current: 2.6.4)
 
 ## Tests
 

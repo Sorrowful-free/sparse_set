@@ -811,14 +811,14 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 Эта функция является additive runtime API, но меняет публичный способ регистрации Node-компонентов и добавляет новый lifecycle contract. Поэтому вместе с реализацией поднимается minor version PGDECS runtime:
 
 ```text
-2.6.3 -> 2.7.0
+2.6.3 -> 2.6.4
 ```
 
 Реализация не считается завершённой без release paperwork:
 
-- обновить `addons/pgdecs/plugin.cfg` до `2.7.0`;
+- обновить `addons/pgdecs/plugin.cfg` до `2.6.4`;
 - обновить root `README.md`, где указана current version;
-- добавить запись `## [2.7.0]` в `addons/pgdecs/ecs/CHANGELOG.md`;
+- добавить запись `## [2.6.4]` в `addons/pgdecs/ecs/CHANGELOG.md`;
 - обновить `CHEATSHEET.md`, `FRAMEWORK.md`, `OBJECT_COMPONENTS.md`, `INTENT_PIPELINE.md`, `AGENTS.md` и при необходимости `MIGRATION.md`;
 - явно указать в changelog, что API additive, но lifecycle ownership contract меняет рекомендуемый способ управления Node references;
 - задокументировать, что intent pipeline остаётся для сложного asynchronous lifecycle.
@@ -882,8 +882,8 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 2. Обновить `OBJECT_COMPONENTS.md`, `INTENT_PIPELINE.md`, `FRAMEWORK.md`, `CHEATSHEET.md` и `AGENTS.md`.
 3. Явно описать отличие lifecycle hooks от intent pipeline.
 4. Обновить debugger docs: managed Node components больше не являются lifecycle bypass, unmanaged Node components всё ещё опасны.
-5. Поднять version до `2.7.0` в `addons/pgdecs/plugin.cfg` и root `README.md`.
-6. Добавить `## [2.7.0]` в `addons/pgdecs/ecs/CHANGELOG.md` с описанием lifecycle hooks, NodePath resolver, pool/direct PackedScene creation и ограничений первой версии.
+5. Поднять version до `2.6.4` в `addons/pgdecs/plugin.cfg` и root `README.md`.
+6. Добавить `## [2.6.4]` в `addons/pgdecs/ecs/CHANGELOG.md` с описанием lifecycle hooks, NodePath resolver, pool/direct PackedScene creation и ограничений первой версии.
 7. При необходимости дополнить `MIGRATION.md` рекомендациями перехода с ручного intent release на managed Node lifecycle.
 
 ### Этап 8: тесты
@@ -938,7 +938,7 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 - Pool является отдельно настраиваемым runtime-service параметром lifecycle; lifecycle не hardcode'ит PackedScene в pooled mode.
 - Простой pool только instantiate'ит и переиспользует nodes; automatic gameplay state reset не входит в его contract.
 - Async loading и batch/deferred instantiate не входят в первую версию.
-- Реализация поднимает PGDECS runtime version `2.6.3 -> 2.7.0` и обязана обновить docs/changelog.
+- Реализация поднимает PGDECS runtime version `2.6.3 -> 2.6.4` и обязана обновить docs/changelog.
 
 ## Открытые решения перед реализацией
 
