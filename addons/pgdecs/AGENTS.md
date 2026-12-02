@@ -61,7 +61,7 @@
 - `buf.create_entity(...)` → **temp id** (&lt; 0) до `execute()` этой системы.
 - Real id и membership в query — после flush **предыдущих** систем в том же `run_group`.
 - Bootstrap / тесты **вне** `process_chunk`: `ecs.create_entity_packed()` — сразу real id.
-- Перед `destroy_entity` unmanaged Node: освободить ссылки (`INTENT_RELEASE` → release system, напр. `pool.release(node)` + `remove_component(NODE)`). Managed Node lifecycle делает release в `on_destroy` автоматически.
+- Перед `destroy_entity` unmanaged Node: освободить ссылки (`INTENT_RELEASE` → release system, напр. `pool.release(node)` + `remove_component(NODE)`). Managed component lifecycle делает release в destroy hook автоматически.
 
 ## System groups (кратко)
 
@@ -75,7 +75,7 @@
 
 - Компоненты: одна `ECSComponentRegistryStrategy` на profile.
 - Внешние объекты: **reference-компоненты** (`NODE2D` / `NODE` / `RESOURCE` / `REFCOUNTED`) — ссылка в SoA. Slot-реестры (`*_SLOT` + `ECSNodeRegistry`) удалены.
-- Простой synchronous Node ownership: `ECSNodeLifecycle` на registered component id. Полная регистрация — profile + `ECSComponentRegistryStrategy.get_node_lifecycles()` как composition root; low-level `ECSManager.register_component` только для tests/bootstrap/special cases.
+- Простой synchronous ownership: typed `ECSNodeLifecycle` / `ECSRIDLifecycle` или custom `ECSComponentLifecycle` на registered component id. Полная регистрация — profile + `ECSComponentRegistryStrategy.get_component_lifecycles()` как composition root; low-level `ECSManager.register_component` только для tests/bootstrap/special cases. Server-specific RID creation/freeing принадлежит game-specific lifecycle subclass.
 - **Сервисы** (пул нод, navmesh, `NET_ID`-маппинг): `Resource`; контейнер `ExampleEcsDependencies` / в игре `GameEcsDependencies` или `R_<Module>Dependencies`. Pools передаются lifecycle adapters без global registry.
 - В **систему** зависимости приходят через `@export` в strategy; **игровой** наследник profile может держать subresource и пробросить в strategies (ядро `ECSWorldProfile` полей dependencies не имеет).
 - Complex/async lifecycle: intent-теги + bind / sync / release / destroy — [`INTENT_PIPELINE.md`](ecs/INTENT_PIPELINE.md). Не смешивай managed lifecycle и ручной release на одном component id.

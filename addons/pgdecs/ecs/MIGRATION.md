@@ -2,9 +2,25 @@
 
 Этот документ покрывает API создания сущностей в `ECSManager`.
 
-## 2.7 — Node lifecycle hooks (additive)
+## 2.6.5 — generalized component lifecycle с RID support
 
-Версия 2.7 не ломает существующие компоненты: без `node_lifecycle` поведение прежнее. Переход на managed Node lifecycle опционален и подходит для простого synchronous ownership.
+Lifecycle contract обобщён: canonical wiring теперь `get_component_lifecycles()`, context type — `ECSComponentLifecycleContext`, а manager принимает `ECSComponentLifecycle`. `ECSNodeLifecycle` остаётся typed convenience adapter для Node-derived storage; добавлен `ECSRIDLifecycle` для `ECSComponent.Type.RID`.
+
+```gdscript
+func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
+	return {
+		GameIds.VISUAL_ROOT: visual_root_lifecycle,  # ECSNodeLifecycle
+		GameIds.BODY: body_lifecycle,                # game-specific ECSRIDLifecycle
+	}
+```
+
+Миграция custom Node lifecycle из 2.6.4: замените тип context parameter с `ECSNodeLifecycleContext` на `ECSComponentLifecycleContext` в `on_create` / `on_destroy` и resolver methods. Стратегии, переопределяющие `get_node_lifecycles()`, продолжают работать через compatibility fallback, но новый код должен использовать `get_component_lifecycles()`. Node-specific manager lookup `get_node_lifecycle()` / `has_node_lifecycle()` удалён в пользу type-neutral `get_component_lifecycle()` / `has_component_lifecycle()`.
+
+`ECSRIDLifecycle` только validate/adapt'ит RID. Он не создаёт и не освобождает physics/navigation/server resources сам: bodies, shapes, spaces, maps, regions и agents требуют game-specific subclass с конкретной configuration и ownership policy. Семантика exactly-once, batch capture, command ordering, remove+add replacement и reset reason сохранена.
+
+## 2.6.4 — Node lifecycle hooks (additive)
+
+Версия 2.6.4 не ломает существующие компоненты: без `node_lifecycle` поведение прежнее. Переход на managed Node lifecycle опционален и подходит для простого synchronous ownership.
 
 ```gdscript
 # было: ручной/intent release перед destroy

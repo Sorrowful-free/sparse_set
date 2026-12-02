@@ -22,8 +22,8 @@ func get_components() -> Dictionary[int, ECSComponent.Type]:
 		Component.ANIMATION: ECSComponent.Type.ANIMATION_PLAYER,
 	}
 
-func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
-	var result: Dictionary[int, ECSNodeLifecycle] = {}
+func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
+	var result: Dictionary[int, ECSComponentLifecycle] = {}
 	if visual_root_lifecycle != null:
 		result[Component.VISUAL_ROOT] = visual_root_lifecycle
 	if animation_lifecycle != null:

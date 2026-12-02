@@ -8,7 +8,7 @@ class_name ECSNodePoolLifecycle extends ECSNodeLifecycle
 @export var attach_to_world_if_no_parent: bool = true
 
 func on_create(
-	ctx: ECSNodeLifecycleContext,
+	ctx: ECSComponentLifecycleContext,
 	initial_value: Node
 ) -> Node:
 	if initial_value != null:
@@ -26,14 +26,14 @@ func on_create(
 	return node
 
 func on_destroy(
-	_ctx: ECSNodeLifecycleContext,
+	_ctx: ECSComponentLifecycleContext,
 	value: Node
 ) -> void:
 	if node_pool == null or value == null or not is_instance_valid(value):
 		return
 	node_pool.release(value)
 
-func resolve_attachment_parent(ctx: ECSNodeLifecycleContext) -> Node:
+func resolve_attachment_parent(ctx: ECSComponentLifecycleContext) -> Node:
 	if ctx.world == null:
 		return null
 	if not root_path.is_empty():

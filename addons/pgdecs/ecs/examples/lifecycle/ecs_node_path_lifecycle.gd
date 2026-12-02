@@ -8,7 +8,7 @@ class_name ECSNodePathLifecycle extends ECSNodeLifecycle
 @export var required: bool = true
 
 func on_create(
-	ctx: ECSNodeLifecycleContext,
+	ctx: ECSComponentLifecycleContext,
 	initial_value: Node
 ) -> Node:
 	if initial_value != null:
@@ -30,13 +30,13 @@ func on_create(
 	return node
 
 func on_destroy(
-	_ctx: ECSNodeLifecycleContext,
+	_ctx: ECSComponentLifecycleContext,
 	_value: Node
 ) -> void:
 	# Borrowed reference: root-owned hierarchy освобождается root lifecycle.
 	pass
 
-func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+func resolve_root_node(ctx: ECSComponentLifecycleContext) -> Node:
 	if root_component_id == 0 or ctx.ecs == null:
 		return null
 	if not ctx.ecs.has_component(ctx.entity_id, root_component_id):

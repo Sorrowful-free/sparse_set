@@ -14,7 +14,7 @@
 
 ## Философия v2
 
-- Ядро **не владеет** внешними ресурсами само по себе. Для managed Node-derived components оно вызывает зарегистрированный `ECSNodeLifecycle`; unmanaged Node/`Resource`/`RefCounted` по-прежнему требуют игрового release.
+- Ядро **не владеет** внешними ресурсами само по себе. Для managed components оно вызывает зарегистрированный `ECSComponentLifecycle` (typed `ECSNodeLifecycle` / `ECSRIDLifecycle` или custom); unmanaged Node/`Resource`/`RefCounted` по-прежнему требуют игрового release.
 - Ссылка на объект живёт в **reference-компоненте** (`NODE2D`/`NODE`/`RESOURCE`/`REFCOUNTED`); int-slot в side-table не нужен.
 - **Сервисы** (пулы, фабрики, navmesh) — `Resource` в игре, передаются в системы через `@export` в [`ECSSystemStrategy`](config/ecs_system_strategy.gd).
 - **Bridge-слой удалён в 2.0** — один `BRIDGE_HANDLE` на entity не покрывал визуал + звук + nav.
@@ -40,18 +40,18 @@
 
 ## Lifecycle hooks против intent pipeline
 
-С версии 2.7 у Node-derived component id может быть зарегистрирован `ECSNodeLifecycle`. Это **другой механизм**, не замена intent pipeline:
+С версии 2.6.5 у component id может быть зарегистрирован `ECSComponentLifecycle`. Это **другой механизм**, не замена intent pipeline:
 
-|| Node lifecycle hook | Intent pipeline |
+|| Component lifecycle hook | Intent pipeline |
 |---|---|---|
 | Модель | synchronous ownership в момент structural mutation | многофазный gameplay pipeline через tags/systems |
-| Подходит для | create/acquire root Node, attach, release/free при remove/destroy/reset | async loading, deferred release, death/despawn states, shared ownership, сложный ordering/batching |
+| Подходит для | create/acquire Node или server RID, attach/configuration, release/free при remove/destroy/reset | async loading, deferred release, death/despawn states, shared ownership, сложный ordering/batching |
 | Где настраивается | profile + registry strategy composition root | system strategies + dependencies + ordered run_group |
-| Destroy entity | ядро вызывает `on_destroy` exactly-once | игра должна выполнить release до destroy/sweep |
+| Destroy entity | ядро вызывает destroy hook exactly-once | игра должна выполнить release до destroy/sweep |
 
-Не используйте оба механизма на одном component id без сознательной интеграции: иначе release может произойти дважды. Для managed Node component ручной `pool.release(node)` перед `destroy_entity` не нужен — это делает `on_destroy` зарегистрированного handler. Для unmanaged Node components правила этого документа остаются прежними.
+Не используйте оба механизма на одном component id без сознательной интеграции: иначе release может произойти дважды. Для managed component ручной `pool.release(node)` или server free перед `destroy_entity` не нужен — это делает destroy hook зарегистрированного handler. Для unmanaged components правила этого документа остаются прежними.
 
-Полный pipeline регистрации lifecycle идёт через `ECSWorldProfile` + `ECSComponentRegistryStrategy.get_node_lifecycles()`. Низкоуровневый `ECSManager.register_component(..., lifecycle)` — для tests/bootstrap/special cases.
+Полный pipeline регистрации lifecycle идёт через `ECSWorldProfile` + `ECSComponentRegistryStrategy.get_component_lifecycles()`. Низкоуровневый `ECSManager.register_component(..., lifecycle)` — для tests/bootstrap/special cases. `ECSNodeLifecycle` — typed adapter для Node-derived storage; `ECSRIDLifecycle` — typed adapter для RID, но server-specific creation/freeing остаётся в game-specific subclass.
 
 ---
 
@@ -156,14 +156,14 @@ for entity_id in query.get_entity_ids():
 5. **Release (frame):** `remove_component(NODE)`, ресурс возвращён в сервис.
 6. **Sweep (frame):** `destroy_entity`.
 
-При `reset_world()`: `ecs.reset()` уничтожает сущности и очищает значения компонентных чанков (включая reference) сам. Для managed Node components destroy hooks вызываются с reason `RESET` ровно один раз.
+При `reset_world()`: `ecs.reset()` уничтожает сущности и очищает значения компонентных чанков (включая reference) сам. Для managed components destroy hooks вызываются с reason `RESET` ровно один раз.
 Сервис-**пул** ядро не знает — вызовите у него `clear()` в игровом коде при teardown, иначе закэшированные ноды в пуле переживут мир. Это верно и для pool-backed lifecycle: hook возвращает nodes в pool, но не решает lifetime самого pool.
 
 ---
 
 ## RID и variable-length data
 
-- **RID** — `ECSComponent.Type.RID` (`Array[RID]`) или `Int64` (`get_id()` / `rid_from_int64()` на границе Server API).
+- **RID** — `ECSComponent.Type.RID` (`Array[RID]`) или `Int64` (`get_id()` / `rid_from_int64()` на границе Server API). Простой synchronous ownership может закрываться `ECSRIDLifecycle`; complex/multi-phase server lifecycle остаётся на intent pipeline.
 - **Variable-length (nav path)** — reference-компонент `REFCOUNTED`, внутри структура на сущность
   (например `{ path: PackedVector2Array, current_waypoint: int }`). Side-table не нужен.
 

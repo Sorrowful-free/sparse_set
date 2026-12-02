@@ -107,7 +107,7 @@ enum Type {
 	TIMER,
 }
 
-## Центральная metadata первой версии Node lifecycle: значения этих storage types
+## Центральная metadata typed Node lifecycle adapter: значения этих storage types
 ## являются Node или наследниками Node. Resource/RefCounted/Object lifecycle сюда не входит.
 static func is_node_storage_type(component_type: Type) -> bool:
 	return component_type in [

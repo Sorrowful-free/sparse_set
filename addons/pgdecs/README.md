@@ -36,7 +36,7 @@ runner.add_system(MyMovementSystem.new(ecs))
 runner.run(delta)
 ```
 
-`ECSWorld` нужен, когда хотите `@export profile`, scheduler и системы через `system_strategies`. Внешние данные и сервисы — [INTENT_PIPELINE.md](ecs/INTENT_PIPELINE.md); создание игровых нод из сцен показано в примере ниже.
+`ECSWorld` нужен, когда хотите `@export profile`, scheduler и системы через `system_strategies`. Внешние данные и сервисы — [INTENT_PIPELINE.md](ecs/INTENT_PIPELINE.md); создание игровых нод из сцен показано в примере ниже. Простой synchronous ownership Node/RID может закрываться component lifecycle hooks: [OBJECT_COMPONENTS.md](ecs/OBJECT_COMPONENTS.md#component-lifecycle-hooks).
 
 ## API
 

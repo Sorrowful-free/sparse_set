@@ -1,5 +1,22 @@
 # План: lifecycle hooks для Node-компонентов
 
+## Implementation outcome в 2.6.5
+
+Исходный план ниже описывает Node-only версию 2.6.4. В 2.6.5 контракт обобщён без параллельных invocation paths:
+
+- `ECSComponentLifecycle` — type-agnostic core contract с `supports_storage_type(storage_type)`, `create_component_value(ctx, initial_value: Variant)` и `destroy_component_value(ctx, value: Variant)`.
+- `ECSComponentLifecycleContext` — type-neutral replacement для `ECSNodeLifecycleContext`; поля `ecs`, `world`, `entity_id`, `component_id`, `storage_type`, `reason` сохранены.
+- `ECSManager` хранит один generic lifecycle registry и один invocation path. Core по-прежнему владеет exactly-once semantics, batch capture, command ordering, reset reason и запретом structural mutations внутри hooks.
+- `ECSNodeLifecycle` стал typed convenience adapter над generic contract и валидирует Node-derived storage types через центральную metadata функцию.
+- `ECSRIDLifecycle` добавлен как typed convenience adapter для `ECSComponent.Type.RID`. Он не знает о PhysicsServer/NavigationServer и не создаёт bodies/shapes/regions/agents сам: server-specific creation/freeing остаётся в game-specific subclasses.
+- `ECSComponentRegistryStrategy.get_component_lifecycles()` — canonical generalized wiring. `get_node_lifecycles()` сохранён только как compatibility fallback для Node-only strategies.
+- Семантика 2.6.4 сохранена: exactly-once on real membership transitions, returned initial value записывается атомарно, destroy values захватываются до hooks, batch destroy capture выполняется до первого hook в батче, replacement остаётся remove+add, reset использует `RESET` reason.
+
+Совместимость: компоненты без lifecycle не изменились. Custom Node lifecycles из 2.6.4 должны заменить тип context parameter на `ECSComponentLifecycleContext`; Node-only strategy wiring продолжает работать через fallback alias.
+
+---
+
+
 ## Цель
 
 Добавить в PGDECS opt-in механизм, который позволяет при регистрации component id описать, как создаётся и уничтожается `Node`, хранящийся в reference-компоненте.

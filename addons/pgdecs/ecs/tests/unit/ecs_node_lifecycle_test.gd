@@ -25,7 +25,7 @@ class RecordingLifecycle extends ECSNodeLifecycle:
 	var last_world: Node = null
 
 	func on_create(
-		ctx: ECSNodeLifecycleContext,
+		ctx: ECSComponentLifecycleContext,
 		initial_value: Node
 	) -> Node:
 		create_count += 1
@@ -39,7 +39,7 @@ class RecordingLifecycle extends ECSNodeLifecycle:
 		return node
 
 	func on_destroy(
-		ctx: ECSNodeLifecycleContext,
+		ctx: ECSComponentLifecycleContext,
 		value: Node
 	) -> void:
 		destroy_count += 1
@@ -61,7 +61,7 @@ class MutatingDestroyLifecycle extends RecordingLifecycle:
 	var did_corrupt: bool = false
 
 	func on_destroy(
-		ctx: ECSNodeLifecycleContext,
+		ctx: ECSComponentLifecycleContext,
 		value: Node
 	) -> void:
 		super.on_destroy(ctx, value)
@@ -80,7 +80,7 @@ class ReentrantLifecycle extends RecordingLifecycle:
 	var component_to_add: int = 0
 
 	func on_create(
-		ctx: ECSNodeLifecycleContext,
+		ctx: ECSComponentLifecycleContext,
 		initial_value: Node
 	) -> Node:
 		ctx.ecs.add_component(ctx.entity_id, component_to_add)
@@ -93,7 +93,7 @@ class SceneSelectingLifecycle extends ECSNodeLifecycle:
 	var observed_scene_ids: Array[int] = []
 
 	func on_create(
-		ctx: ECSNodeLifecycleContext,
+		ctx: ECSComponentLifecycleContext,
 		initial_value: Node
 	) -> Node:
 		if initial_value != null:
@@ -110,7 +110,7 @@ class SceneSelectingLifecycle extends ECSNodeLifecycle:
 		return scene.instantiate()
 
 	func on_destroy(
-		_ctx: ECSNodeLifecycleContext,
+		_ctx: ECSComponentLifecycleContext,
 		value: Node
 	) -> void:
 		if value != null and is_instance_valid(value):
@@ -120,13 +120,30 @@ class CountingPathLifecycle extends ECSNodePathLifecycle:
 	var destroy_count: int = 0
 
 	func on_destroy(
-		ctx: ECSNodeLifecycleContext,
+		ctx: ECSComponentLifecycleContext,
 		value: Node
 	) -> void:
 		destroy_count += 1
 		super.on_destroy(ctx, value)
 
 class LifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
+	var root_lifecycle: ECSNodeLifecycle
+
+	func get_tags() -> Array[int]:
+		return []
+
+	func get_components() -> Dictionary[int, ECSComponent.Type]:
+		return {
+			1: ECSComponent.Type.PACKED_VECTOR2,
+			20: ECSComponent.Type.NODE2D,
+		}
+
+	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
+		if root_lifecycle == null:
+			return {}
+		return {20: root_lifecycle}
+
+class LegacyLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
 	var root_lifecycle: ECSNodeLifecycle
 
 	func get_tags() -> Array[int]:
@@ -156,7 +173,7 @@ class InvalidLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
 			20: ECSComponent.Type.NODE2D,
 		}
 
-	func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
+	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
 		return {
 			30: invalid_lifecycle,
 			2: invalid_lifecycle,
@@ -200,7 +217,7 @@ func test_create_entity_invokes_create_and_stores_returned_node() -> void:
 	var entity_id: int = ecs.create_entity([POSITION_ID, ROOT_ID])
 
 	assert_eq(lifecycle.create_count, 1)
-	assert_eq(lifecycle.create_reasons[0], int(ECSNodeLifecycleContext.Reason.ENTITY_CREATE))
+	assert_eq(lifecycle.create_reasons[0], int(ECSComponentLifecycleContext.Reason.ENTITY_CREATE))
 	assert_null(lifecycle.initial_values[0])
 	assert_not_null(_node_value(ecs, entity_id, ROOT_ID))
 	assert_eq(_node_value(ecs, entity_id, ROOT_ID), lifecycle.created_nodes[0])
@@ -218,7 +235,7 @@ func test_add_component_invokes_create_with_supplied_initial_node() -> void:
 	ecs.add_component(entity_id, ROOT_ID, supplied)
 
 	assert_eq(lifecycle.create_count, 1)
-	assert_eq(lifecycle.create_reasons[0], int(ECSNodeLifecycleContext.Reason.COMPONENT_ADD))
+	assert_eq(lifecycle.create_reasons[0], int(ECSComponentLifecycleContext.Reason.COMPONENT_ADD))
 	assert_eq(lifecycle.initial_values[0], supplied)
 	assert_eq(_node_value(ecs, entity_id, ROOT_ID), supplied)
 	ecs.destroy_entity(entity_id)
@@ -236,7 +253,7 @@ func test_remove_component_invokes_destroy_exactly_once() -> void:
 	ecs.remove_component(entity_id, ROOT_ID)
 
 	assert_eq(lifecycle.destroy_count, 1)
-	assert_eq(lifecycle.destroy_reasons[0], int(ECSNodeLifecycleContext.Reason.COMPONENT_REMOVE))
+	assert_eq(lifecycle.destroy_reasons[0], int(ECSComponentLifecycleContext.Reason.COMPONENT_REMOVE))
 	assert_eq(lifecycle.destroyed_values[0], node)
 	assert_true(ecs.is_alive(entity_id))
 	assert_false(ecs.has_component(entity_id, ROOT_ID))
@@ -254,7 +271,7 @@ func test_destroy_entity_invokes_destroy_exactly_once() -> void:
 	ecs.destroy_entity(entity_id)
 
 	assert_eq(lifecycle.destroy_count, 1)
-	assert_eq(lifecycle.destroy_reasons[0], int(ECSNodeLifecycleContext.Reason.ENTITY_DESTROY))
+	assert_eq(lifecycle.destroy_reasons[0], int(ECSComponentLifecycleContext.Reason.ENTITY_DESTROY))
 	assert_eq(lifecycle.destroyed_values[0], node)
 	assert_false(ecs.is_alive(entity_id))
 	lifecycle.dispose()
@@ -269,7 +286,7 @@ func test_final_component_removal_implicit_destroy_is_not_double_destroy() -> vo
 	ecs.remove_component(entity_id, ROOT_ID)
 
 	assert_eq(lifecycle.destroy_count, 1)
-	assert_eq(lifecycle.destroy_reasons[0], int(ECSNodeLifecycleContext.Reason.ENTITY_DESTROY))
+	assert_eq(lifecycle.destroy_reasons[0], int(ECSComponentLifecycleContext.Reason.ENTITY_DESTROY))
 	assert_false(ecs.is_alive(entity_id))
 	lifecycle.dispose()
 
@@ -445,8 +462,8 @@ func test_reset_invokes_destroy_hooks_once_with_reset_reason() -> void:
 	ecs.reset()
 
 	assert_eq(lifecycle.destroy_count, 2)
-	assert_eq(lifecycle.destroy_reasons[0], int(ECSNodeLifecycleContext.Reason.RESET))
-	assert_eq(lifecycle.destroy_reasons[1], int(ECSNodeLifecycleContext.Reason.RESET))
+	assert_eq(lifecycle.destroy_reasons[0], int(ECSComponentLifecycleContext.Reason.RESET))
+	assert_eq(lifecycle.destroy_reasons[1], int(ECSComponentLifecycleContext.Reason.RESET))
 	lifecycle.dispose()
 
 func test_unmanaged_component_has_no_lifecycle_regression() -> void:
@@ -469,7 +486,7 @@ func test_low_level_rejects_lifecycle_for_non_node_storage_type() -> void:
 	ecs.register_component(ROOT_ID, ECSComponent.Type.RESOURCE, lifecycle)
 
 	assert_null(ecs.get_component_array(ROOT_ID))
-	assert_push_error("requires a Node-derived storage type")
+	assert_push_error("does not support storage type")
 	lifecycle.dispose()
 
 func test_registry_strategy_validation_rejects_invalid_lifecycle_ids() -> void:
@@ -483,10 +500,10 @@ func test_registry_strategy_validation_rejects_invalid_lifecycle_ids() -> void:
 	assert_true(ecs.is_tag(TAG_ID))
 	assert_null(ecs.get_component_array(SCENE_ID))
 	assert_not_null(ecs.get_component_array(ROOT_ID))
-	assert_eq(ecs.get_node_lifecycle(ROOT_ID), strategy.valid_lifecycle)
-	assert_push_error("tag 30 cannot have a node lifecycle")
+	assert_eq(ecs.get_component_lifecycle(ROOT_ID), strategy.valid_lifecycle)
+	assert_push_error("tag 30 cannot have a component lifecycle")
 	assert_push_error("unknown component 99")
-	assert_push_error("storage type is not Node-derived")
+	assert_push_error("does not support storage type")
 
 func test_profile_registry_strategy_is_lifecycle_composition_root() -> void:
 	var world: ECSWorld = add_child_autofree(ECSWorld.new())
@@ -499,9 +516,23 @@ func test_profile_registry_strategy_is_lifecycle_composition_root() -> void:
 	world.apply_profile(profile)
 
 	var ecs: ECSManager = world.get_ecs_manager()
-	assert_eq(ecs.get_node_lifecycle(ROOT_ID), lifecycle)
+	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
 	var entity_id: int = ecs.create_entity([POSITION_ID, ROOT_ID])
 	assert_eq(lifecycle.last_world, world)
+	ecs.destroy_entity(entity_id)
+	lifecycle.dispose()
+
+func test_legacy_node_lifecycles_strategy_alias_still_wires_node_adapter() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	var strategy: LegacyLifecycleRegistryStrategy = LegacyLifecycleRegistryStrategy.new()
+	strategy.root_lifecycle = lifecycle
+
+	strategy.apply_to(ecs)
+
+	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
+	var entity_id: int = ecs.create_entity([POSITION_ID, ROOT_ID])
+	assert_eq(lifecycle.create_count, 1)
 	ecs.destroy_entity(entity_id)
 	lifecycle.dispose()
 
@@ -515,7 +546,7 @@ func test_reentrant_structural_mutation_inside_hook_is_rejected() -> void:
 	var entity_id: int = ecs.create_entity([ROOT_ID])
 
 	assert_false(ecs.has_component(entity_id, HEALTH_ID))
-	assert_push_error("not allowed inside a node lifecycle hook")
+	assert_push_error("not allowed inside a component lifecycle hook")
 	ecs.destroy_entity(entity_id)
 	lifecycle.dispose()
 

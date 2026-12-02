@@ -9,8 +9,17 @@ class_name ECSComponentRegistryStrategy extends Resource
 
 @abstract func get_components() -> Dictionary[int, ECSComponent.Type]
 
-## Additive lifecycle wiring для Node-derived component ids.
+## Generalized lifecycle wiring для component ids.
 ## Strategy/profile являются composition root: создавайте adapters и их pools/dependencies здесь.
+func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
+	var result: Dictionary[int, ECSComponentLifecycle] = {}
+	var legacy_node_lifecycles: Dictionary[int, ECSNodeLifecycle] = get_node_lifecycles()
+	for component_id: int in legacy_node_lifecycles:
+		result[component_id] = legacy_node_lifecycles[component_id]
+	return result
+
+## Compatibility alias для Node lifecycle wiring из 2.6.4.
+## Новые стратегии переопределяют get_component_lifecycles().
 func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 	return {}
 
@@ -21,23 +30,26 @@ func apply_to(ecs: ECSManager) -> void:
 		tag_lookup[tag_id] = true
 		ecs.register_tag(tag_id)
 	var components: Dictionary[int, ECSComponent.Type] = get_components()
-	var lifecycles: Dictionary[int, ECSNodeLifecycle] = get_node_lifecycles()
+	var lifecycles: Dictionary[int, ECSComponentLifecycle] = get_component_lifecycles()
 	var invalid_component_ids: Dictionary[int, bool] = {}
 	for lifecycle_id: int in lifecycles:
 		if tag_lookup.has(lifecycle_id):
 			push_error(
-				"ECSComponentRegistryStrategy: tag %d cannot have a node lifecycle" % lifecycle_id
+				"ECSComponentRegistryStrategy: tag %d cannot have a component lifecycle" % lifecycle_id
 			)
 			invalid_component_ids[lifecycle_id] = true
 			continue
 		if not components.has(lifecycle_id):
 			push_error(
-				"ECSComponentRegistryStrategy: node lifecycle registered for unknown component %d" % lifecycle_id
+				"ECSComponentRegistryStrategy: lifecycle registered for unknown component %d" % lifecycle_id
 			)
 			continue
-		if not ECSComponent.is_node_storage_type(components[lifecycle_id]):
+		var lifecycle_for_validation: ECSComponentLifecycle = lifecycles[lifecycle_id]
+		if not lifecycle_for_validation.supports_storage_type(components[lifecycle_id]):
 			push_error(
-				"ECSComponentRegistryStrategy: component %d storage type is not Node-derived" % lifecycle_id
+				"ECSComponentRegistryStrategy: lifecycle for component %d does not support storage type %d" % [
+					lifecycle_id, components[lifecycle_id]
+				]
 			)
 			invalid_component_ids[lifecycle_id] = true
 	for component_id: int in components:
@@ -48,5 +60,5 @@ func apply_to(ecs: ECSManager) -> void:
 			continue
 		if invalid_component_ids.has(component_id):
 			continue
-		var lifecycle: ECSNodeLifecycle = lifecycles.get(component_id, null)
+		var lifecycle: ECSComponentLifecycle = lifecycles.get(component_id, null)
 		ecs.register_component(component_id, components[component_id], lifecycle)

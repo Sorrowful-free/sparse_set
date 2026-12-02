@@ -97,12 +97,13 @@ func process_system(_delta: float) -> void:
 **Структурные изменения в две фазы:** сначала собрать id (`get_entity_ids()`),
 потом менять. Удаление по живому запросу инвалидирует итерацию (swap-remove).
 
-## Managed Node lifecycle (2.7)
+## Component lifecycle (2.6.5)
 
-Для простого synchronous ownership Node-компоненту можно назначить `ECSNodeLifecycle`.
-Ядро вызывает `on_create` при create/add и `on_destroy` ровно один раз при
-remove/destroy/reset. Generated storage не меняется: handler привязан к registered
-component id.
+Для простого synchronous ownership component id может получить lifecycle handler.
+Generic contract — `ECSComponentLifecycle`; удобные typed adapters — `ECSNodeLifecycle`
+для Node-derived storage и `ECSRIDLifecycle` для `ECSComponent.Type.RID`. Ядро вызывает
+create при create/add и destroy ровно один раз при remove/destroy/reset. Generated
+storage не меняется: handler привязан к registered component id.
 
 Полный gameplay pipeline — profile + registry strategy (composition root), а не
 ручная регистрация в менеджере:
@@ -111,29 +112,32 @@ component id.
 func get_components() -> Dictionary[int, ECSComponent.Type]:
 	return {
 		MyIds.VISUAL_ROOT: ECSComponent.Type.NODE2D,
-		MyIds.ANIMATION: ECSComponent.Type.ANIMATION_PLAYER,
+		MyIds.PHYSICS_BODY: ECSComponent.Type.RID,
 	}
 
-func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
+func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
 	return {
-		MyIds.VISUAL_ROOT: visual_root_lifecycle,   # owner/factory
-		MyIds.ANIMATION: animation_path_lifecycle,  # borrowed child resolver
+		MyIds.VISUAL_ROOT: visual_root_lifecycle,  # ECSNodeLifecycle adapter
+		MyIds.PHYSICS_BODY: physics_body_lifecycle # game-specific ECSRIDLifecycle
 	}
 ```
 
-Convenience adapters: `ECSPackedSceneNodeLifecycle` (static scene root),
-`ECSNodePoolLifecycle` (root из настроенного `ECSNodePool`),
-`ECSNodePathLifecycle` (borrowed child по `NodePath`). Pool передаётся adapter'у
-composition root; глобального pool registry нет.
+`ECSRIDLifecycle` только validate/adapt'ит RID. Он не создаёт physics bodies, shapes,
+navigation regions/agents, spaces или maps сам: server-specific creation/freeing и
+configuration принадлежат game-specific subclass. Convenience Node adapters:
+`ECSPackedSceneNodeLifecycle` (static scene root), `ECSNodePoolLifecycle` (root из
+настроенного `ECSNodePool`), `ECSNodePathLifecycle` (borrowed child по `NodePath`).
 
 Важные правила:
 
-- root lifecycle владеет всей hierarchy; child NodePath components — borrowed references;
+- `supports_storage_type()` определяет совместимость; incompatible registration rejected;
+- root Node lifecycle владеет всей hierarchy; child NodePath components — borrowed references;
 - automatic child resolution требует ordered late add: `add root`, затем `add child`;
-- `buf.add_component(e, NODE, node)` передаёт `node` в `on_create` как `initial_value`;
-- managed Node не заменяют generic `set_component`; смена reference — remove + add;
+- `buf.add_component(e, C, value)` передаёт `value` в create hook как `initial_value`;
+- managed value не заменяют generic `set_component`; смена reference/resource — remove + add;
 - hook synchronous/main-thread и не делает structural ECS mutations;
-- `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, `OBJECT`, `TWEEN` и shape Resource types не supported.
+- `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, `OBJECT` и другие types могут использовать
+  только custom lifecycle, явно поддерживающий их storage type.
 
 Intent pipeline ниже остаётся для async loading, deferred release, death/despawn и
 сложного ordering. Не смешивай оба механизма на одном component id без сознательной
@@ -296,7 +300,7 @@ ecs.destroy_entity(entity_id: int) -> void
 4. **Temp id принят за настоящий** — `buf.create_entity()` возвращает отрицательный id до `execute()`; настоящий появляется после flush предыдущих систем того же `run_group`.
 5. **Буфер проиндексирован `i` вместо `slots[i]`** — читаешь чужую сущность или
    выходишь за границу. Самая частая; см. раздел выше.
-6. **`destroy_entity` без освобождения unmanaged ссылок** — для unmanaged Node сначала release (`pool.release(node)` + снять reference-компонент); для managed Node release выполняет registered `on_destroy`.
+6. **`destroy_entity` без освобождения unmanaged ссылок** — для unmanaged Node сначала release (`pool.release(node)` + снять reference-компонент); для managed component release выполняет registered destroy hook.
 
 ## Устаревшее — не использовать
 
