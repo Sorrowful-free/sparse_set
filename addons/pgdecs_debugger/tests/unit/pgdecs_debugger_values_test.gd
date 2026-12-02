@@ -28,11 +28,11 @@ func test_validate_value_enforces_actual_variant_type() -> void:
 
 func test_reference_types_are_read_only_but_node_path_is_value_editable() -> void:
 	assert_true(Values.is_read_only_storage_type(ECSComponent.Type.RESOURCE))
-	assert_true(Values.is_read_only_storage_type(ECSComponent.Type.NODE))
+	assert_false(Values.is_read_only_storage_type(ECSComponent.Type.NODE))
 	assert_true(Values.is_read_only_storage_type(ECSComponent.Type.OBJECT))
 	assert_false(Values.is_read_only_storage_type(ECSComponent.Type.NODEPATH))
 	assert_true(Values.is_editable_storage_type(ECSComponent.Type.NODEPATH))
-	assert_false(Values.is_editable_storage_type(ECSComponent.Type.TIMER))
+	assert_true(Values.is_editable_storage_type(ECSComponent.Type.TIMER))
 
 
 func test_parse_text_value_scalars() -> void:
@@ -60,6 +60,17 @@ func test_parse_text_value_complex_variant() -> void:
 	assert_eq(parsed.get("value"), Vector3(1, 2, 3))
 	var invalid: Dictionary = Values.parse_text_value(ECSComponent.Type.INT, "1.2")
 	assert_false(bool(invalid.get("ok", true)))
+
+
+func test_node_path_display_and_legacy_text_round_trip_without_wrapper() -> void:
+	var path: NodePath = NodePath("/root/world/player")
+	assert_eq(Values.value_to_text(path), "/root/world/player")
+	var plain: Dictionary = Values.parse_node_path_text("/root/world/player")
+	assert_true(bool(plain.get("ok", false)), str(plain.get("error", "")))
+	assert_eq(plain.get("value"), path)
+	var legacy: Dictionary = Values.parse_node_path_text('NodePath("/root/world/player")')
+	assert_true(bool(legacy.get("ok", false)), str(legacy.get("error", "")))
+	assert_eq(legacy.get("value"), path)
 
 
 func test_editor_kind_covers_structured_required_types() -> void:

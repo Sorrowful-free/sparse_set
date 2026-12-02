@@ -15,6 +15,14 @@ enum PageSelectionMode {
 const FINAL_REMOVAL_WARNING: String = (
 	"Batch removes the final component/tag; applying it implicitly destroys the entity"
 )
+const SYSTEM_METRIC_KEYS: Array[String] = [
+	"invocations",
+	"process_system_time_usec",
+	"command_buffer_flush_time_usec",
+	"total_time_usec",
+	"matched_entities",
+	"matched_entities_available",
+]
 
 var _debugger_session: EditorDebuggerSession
 var _next_request_id: int = 1
@@ -51,9 +59,26 @@ var _apply_batch_button: Button
 var _discard_batch_button: Button
 var _batch_warning_label: Label
 var _destroy_confirmation: ConfirmationDialog
+var _create_entity_button: Button
+var _destroy_entity_button: Button
+var _explicit_destroy_confirmation: ConfirmationDialog
+var _create_entity_dialog: ConfirmationDialog
+var _create_component_list: ItemList
+var _create_values_text: TextEdit
+
+var _archetype_tree: Tree
+var _refresh_archetypes_button: Button
+var _apply_archetype_filter_button: Button
+var _systems_tree: Tree
+var _refresh_systems_button: Button
+var _use_system_filter_button: Button
+var _toggle_system_enabled_button: Button
+var _toggle_system_tracing_button: Button
+var _read_system_metrics_button: Button
 
 var _active_world_id: int = 0
 var _active_world_path: String = ""
+var _active_world_profiling_available: bool = false
 var _schema_entries: Array = []
 var _entity_ids: Array[int] = []
 var _selected_entity_id: int = 0
@@ -71,6 +96,10 @@ var _staged_operations: Array[Dictionary] = []
 var _staged_entity_id: int = 0
 var _mutation_inflight: bool = false
 var _value_fields: Dictionary = {}
+var _archetype_rows: Array = []
+var _system_rows: Array = []
+var _system_group_rows: Array = []
+var _system_metrics_by_id: Dictionary = {}
 
 
 func _ready() -> void:
@@ -108,7 +137,7 @@ func handle_response(response: Dictionary) -> void:
 	if expected_op != op:
 		return
 	if not bool(response.get("ok", false)):
-		if op == "apply_entity_mutation":
+		if ["apply_entity_mutation", "create_entity", "destroy_entity"].has(op):
 			_handle_mutation_error_response(response)
 		_set_status("PGDECS error: %s" % str(response.get("error", "unknown error")))
 		return
@@ -126,6 +155,18 @@ func handle_response(response: Dictionary) -> void:
 			_handle_entity_response(payload)
 		"apply_entity_mutation":
 			_handle_apply_mutation_response(payload)
+		"create_entity":
+			_handle_create_entity_response(payload)
+		"destroy_entity":
+			_handle_destroy_entity_response(payload)
+		"list_archetypes":
+			_handle_archetypes_response(payload)
+		"list_systems":
+			_handle_systems_response(payload)
+		"set_system_enabled", "set_system_tracing":
+			_handle_system_intent_response(payload)
+		"read_system_metrics":
+			_handle_system_metrics_response(payload)
 
 
 func _build_ui() -> void:
@@ -234,6 +275,20 @@ func _build_ui() -> void:
 	_alive_label.text = "Alive: —"
 	right.add_child(_alive_label)
 
+	var entity_ops: HBoxContainer = HBoxContainer.new()
+	right.add_child(entity_ops)
+	_create_entity_button = Button.new()
+	_create_entity_button.text = "Create entity…"
+	_create_entity_button.tooltip_text = "Create composition and initial values as one deferred batch"
+	_create_entity_button.pressed.connect(_on_create_entity_pressed)
+	entity_ops.add_child(_create_entity_button)
+	_destroy_entity_button = Button.new()
+	_destroy_entity_button.text = "Destroy entity…"
+	_destroy_entity_button.disabled = true
+	_destroy_entity_button.tooltip_text = "Raw ECS destroy with explicit confirmation"
+	_destroy_entity_button.pressed.connect(_on_destroy_entity_pressed)
+	entity_ops.add_child(_destroy_entity_button)
+
 	var entity_nav: HBoxContainer = HBoxContainer.new()
 	right.add_child(entity_nav)
 	_prev_entity_button = Button.new()
@@ -333,6 +388,83 @@ func _build_ui() -> void:
 	_batch_warning_label.add_theme_color_override("font_color", Color.ORANGE_RED)
 	right.add_child(_batch_warning_label)
 
+	var tools_panel: VBoxContainer = VBoxContainer.new()
+	tools_panel.custom_minimum_size = Vector2(390, 0)
+	tools_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tools_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	split.add_child(tools_panel)
+	var tools_tabs: TabContainer = TabContainer.new()
+	tools_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tools_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tools_panel.add_child(tools_tabs)
+
+	var archetypes_page: VBoxContainer = VBoxContainer.new()
+	archetypes_page.name = "Archetypes"
+	tools_tabs.add_child(archetypes_page)
+	var archetype_buttons: HBoxContainer = HBoxContainer.new()
+	archetypes_page.add_child(archetype_buttons)
+	_refresh_archetypes_button = Button.new()
+	_refresh_archetypes_button.text = "Refresh"
+	_refresh_archetypes_button.pressed.connect(_on_refresh_archetypes_pressed)
+	archetype_buttons.add_child(_refresh_archetypes_button)
+	_apply_archetype_filter_button = Button.new()
+	_apply_archetype_filter_button.text = "Use as entity filter"
+	_apply_archetype_filter_button.disabled = true
+	_apply_archetype_filter_button.pressed.connect(_on_apply_archetype_filter_pressed)
+	archetype_buttons.add_child(_apply_archetype_filter_button)
+	_archetype_tree = Tree.new()
+	_archetype_tree.columns = 4
+	_archetype_tree.column_titles_visible = true
+	_archetype_tree.set_column_title(0, "Composition")
+	_archetype_tree.set_column_title(1, "Live")
+	_archetype_tree.set_column_title(2, "Chunks")
+	_archetype_tree.set_column_title(3, "Ids")
+	_archetype_tree.hide_root = true
+	_archetype_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_archetype_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_archetype_tree.item_selected.connect(_on_archetype_selected)
+	_archetype_tree.item_activated.connect(_on_archetype_activated)
+	archetypes_page.add_child(_archetype_tree)
+
+	var systems_page: VBoxContainer = VBoxContainer.new()
+	systems_page.name = "Systems"
+	tools_tabs.add_child(systems_page)
+	var system_buttons: HBoxContainer = HBoxContainer.new()
+	systems_page.add_child(system_buttons)
+	_refresh_systems_button = Button.new()
+	_refresh_systems_button.text = "Refresh"
+	_refresh_systems_button.pressed.connect(_on_refresh_systems_pressed)
+	system_buttons.add_child(_refresh_systems_button)
+	_use_system_filter_button = Button.new()
+	_use_system_filter_button.text = "Use as entity filter"
+	_use_system_filter_button.disabled = true
+	_use_system_filter_button.pressed.connect(_on_use_system_filter_pressed)
+	system_buttons.add_child(_use_system_filter_button)
+	_toggle_system_enabled_button = Button.new()
+	_toggle_system_enabled_button.text = "Enable/disable"
+	_toggle_system_enabled_button.disabled = true
+	_toggle_system_enabled_button.pressed.connect(_on_toggle_system_enabled_pressed)
+	system_buttons.add_child(_toggle_system_enabled_button)
+	_toggle_system_tracing_button = Button.new()
+	_toggle_system_tracing_button.text = "Trace on/off"
+	_toggle_system_tracing_button.disabled = true
+	_toggle_system_tracing_button.visible = false
+	_toggle_system_tracing_button.pressed.connect(_on_toggle_system_tracing_pressed)
+	system_buttons.add_child(_toggle_system_tracing_button)
+	_read_system_metrics_button = Button.new()
+	_read_system_metrics_button.text = "Read metrics"
+	_read_system_metrics_button.visible = false
+	_read_system_metrics_button.pressed.connect(_on_read_system_metrics_pressed)
+	system_buttons.add_child(_read_system_metrics_button)
+	_systems_tree = Tree.new()
+	_systems_tree.column_titles_visible = true
+	_configure_systems_tree_columns(false)
+	_systems_tree.hide_root = true
+	_systems_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_systems_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_systems_tree.item_selected.connect(_on_system_selected)
+	systems_page.add_child(_systems_tree)
+
 	_destroy_confirmation = ConfirmationDialog.new()
 	_destroy_confirmation.title = "Entity will be destroyed"
 	_destroy_confirmation.dialog_text = (
@@ -341,6 +473,40 @@ func _build_ui() -> void:
 	)
 	_destroy_confirmation.confirmed.connect(_apply_staged_batch_now)
 	add_child(_destroy_confirmation)
+
+	_explicit_destroy_confirmation = ConfirmationDialog.new()
+	_explicit_destroy_confirmation.title = "Destroy entity"
+	_explicit_destroy_confirmation.dialog_text = (
+		"Destroy this entity through raw ECS destroy? Managed Node lifecycle hooks run automatically. " +
+		"Unmanaged external Node/Resource/Object ownership is not released by the debugger."
+	)
+	_explicit_destroy_confirmation.confirmed.connect(_destroy_selected_entity_now)
+	add_child(_explicit_destroy_confirmation)
+
+	_create_entity_dialog = ConfirmationDialog.new()
+	_create_entity_dialog.title = "Create entity"
+	_create_entity_dialog.confirmed.connect(_create_entity_now)
+	var create_box: VBoxContainer = VBoxContainer.new()
+	create_box.custom_minimum_size = Vector2(520, 420)
+	_create_entity_dialog.add_child(create_box)
+	var create_hint: Label = Label.new()
+	create_hint.text = (
+		"Select composition. Optional initial values: one `component_id=value` per line. " +
+		"Node references use a NodePath; other values use debugger variant text syntax."
+	)
+	create_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	create_box.add_child(create_hint)
+	_create_component_list = ItemList.new()
+	_create_component_list.select_mode = ItemList.SELECT_MULTI
+	_create_component_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_create_component_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	create_box.add_child(_create_component_list)
+	_create_values_text = TextEdit.new()
+	_create_values_text.custom_minimum_size = Vector2(0, 110)
+	_create_values_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_create_values_text.placeholder_text = "2=42\n3=Vector2(1, 2)\n5=/root/world/player"
+	create_box.add_child(_create_values_text)
+	add_child(_create_entity_dialog)
 
 	_poll_timer = Timer.new()
 	_poll_timer.wait_time = 0.5
@@ -385,6 +551,7 @@ func _send_request(op: String, payload: Dictionary) -> int:
 func _clear_world_state() -> void:
 	_active_world_id = 0
 	_active_world_path = ""
+	_active_world_profiling_available = false
 	_schema_entries.clear()
 	_entity_ids.clear()
 	_selected_entity_id = 0
@@ -399,6 +566,10 @@ func _clear_world_state() -> void:
 	_staged_entity_id = 0
 	_mutation_inflight = false
 	_value_fields.clear()
+	_archetype_rows.clear()
+	_system_rows.clear()
+	_system_group_rows.clear()
+	_system_metrics_by_id.clear()
 	if _world_option != null:
 		_world_option.clear()
 	if _with_list != null:
@@ -412,6 +583,8 @@ func _clear_world_state() -> void:
 		_copy_handle_button.disabled = true
 		_alive_label.text = "Alive: —"
 		_batch_list.clear()
+		_archetype_tree.clear()
+		_systems_tree.clear()
 		_clear_value_editor()
 		_update_mutation_controls()
 		_update_page_info()
@@ -454,6 +627,7 @@ func _select_world_by_index(index: int) -> void:
 		return
 	_active_world_id = int(_world_option.get_item_metadata(index))
 	_active_world_path = _world_option.get_item_text(index)
+	_active_world_profiling_available = false
 	_selected_entity_id = 0
 	_selected_index_in_page = -1
 	_total_count = 0
@@ -468,6 +642,12 @@ func _select_world_by_index(index: int) -> void:
 	_staged_operations.clear()
 	_staged_entity_id = 0
 	_mutation_inflight = false
+	_archetype_rows.clear()
+	_system_rows.clear()
+	_system_group_rows.clear()
+	_system_metrics_by_id.clear()
+	_archetype_tree.clear()
+	_systems_tree.clear()
 	_clear_value_editor()
 	_update_mutation_controls()
 	_update_page_info()
@@ -496,6 +676,8 @@ func _handle_schema_response(payload: Dictionary) -> void:
 		_add_filter_item(_without_list, text, id)
 	_schema_summary_label.text = "Schema: %d components, %d tags" % [components.size(), tags.size()]
 	_set_status("Schema loaded. Press Refresh Entity List to rebuild the query snapshot.")
+	_send_request("list_archetypes", {"world_id": _active_world_id})
+	_send_request("list_systems", {"world_id": _active_world_id})
 
 
 func _add_filter_item(list: ItemList, text: String, id: int) -> void:
@@ -612,6 +794,8 @@ func _update_navigation_enabled() -> void:
 	var has_next_page: bool = _page < _page_count - 1
 	var can_go_next: bool = _selected_index_in_page >= 0 and (has_next_in_page or has_next_page)
 	_next_entity_button.disabled = not can_go_next
+	if _destroy_entity_button != null:
+		_destroy_entity_button.disabled = not _can_edit_selected_entity() or _mutation_inflight
 
 
 func _on_prev_page_pressed() -> void:
@@ -745,6 +929,11 @@ func _render_entity_snapshot(snapshot: Dictionary) -> void:
 			"present": true,
 			"storage_type": int(component.get("storage_type", -1)),
 			"storage_type_name": type_name,
+			"managed_node": bool(component.get("managed_node", false)),
+			"node_reference": bool(component.get("node_reference", false)),
+			"reference_editable": bool(component.get("reference_editable", false)),
+			"reference_read_only": bool(component.get("reference_read_only", false)),
+			"current_node_path": str(component.get("node_path", "")),
 			"has_value": component.has("value"),
 		}
 		if component.has("value"):
@@ -774,6 +963,11 @@ func _render_entity_snapshot(snapshot: Dictionary) -> void:
 				"present": false,
 				"storage_type": int(schema_entry.get("storage_type", -1)),
 				"storage_type_name": schema_type_name,
+				"managed_node": bool(schema_entry.get("managed_node", false)),
+				"node_reference": bool(schema_entry.get("node_reference", false)),
+				"reference_editable": bool(schema_entry.get("reference_editable", false)),
+				"reference_read_only": bool(schema_entry.get("reference_read_only", false)),
+				"current_node_path": "",
 				"has_value": false,
 			})
 			available_count += 1
@@ -849,9 +1043,14 @@ func _update_composition_button() -> void:
 	var can_set: bool = false
 	if kind == "component" and _can_edit_selected_entity() and not _mutation_inflight:
 		var storage_type: int = int(_inspected_entry.get("storage_type", -1))
-		var has_target: bool = present or _has_staged_operation("add", component_id)
+		var add_staged: bool = _has_staged_operation("add", component_id)
+		var has_target: bool = present or add_staged
+		var managed_initial_add: bool = (
+			bool(_inspected_entry.get("managed_node", false)) and not present and add_staged
+		)
 		can_set = (
 			Values.is_editable_storage_type(storage_type)
+			and (not bool(_inspected_entry.get("managed_node", false)) or managed_initial_add)
 			and has_target
 			and not _has_staged_operation("remove", component_id)
 		)
@@ -870,12 +1069,6 @@ func _rebuild_value_editor() -> void:
 		return
 	var storage_type: int = int(_inspected_entry.get("storage_type", -1))
 	var type_name: String = str(_inspected_entry.get("storage_type_name", "unknown"))
-	if Values.is_read_only_storage_type(storage_type):
-		_add_value_hint("%s is read-only in iteration 2." % type_name)
-		return
-	if not Values.is_editable_storage_type(storage_type):
-		_add_value_hint("Unsupported storage type: %s" % type_name)
-		return
 	var component_id: int = int(_inspected_entry.get("component_id", 0))
 	if _has_staged_operation("remove", component_id):
 		_add_value_hint("This component is staged for removal; set-value editing is disabled.")
@@ -883,6 +1076,42 @@ func _rebuild_value_editor() -> void:
 	var present: bool = bool(_inspected_entry.get("present", false))
 	if not present and not _has_staged_operation("add", component_id):
 		_add_value_hint("Stage Add first; then a set operation can be staged in the same batch.")
+		return
+	if bool(_inspected_entry.get("node_reference", false)):
+		var managed_node: bool = bool(_inspected_entry.get("managed_node", false))
+		var managed_initial_add: bool = (
+			managed_node and not present and _has_staged_operation("add", component_id)
+		)
+		if managed_node and not managed_initial_add:
+			_add_value_hint(
+				(
+					"%s is managed by ECSNodeLifecycle. Direct replacement is rejected; " +
+					"use sequential remove and add batches for replacement."
+				) % type_name
+			)
+			return
+		_value_fields["kind"] = "node_reference"
+		_value_fields["storage_type"] = storage_type
+		_add_line_field(
+			"value", "NodePath", str(_inspected_entry.get("current_node_path", ""))
+		)
+		if managed_initial_add:
+			_add_value_hint(
+				"Managed Node initial value: it is passed atomically to the lifecycle add hook in this batch."
+			)
+		else:
+			_add_value_hint(
+				(
+					"Unmanaged Node reference: repointing is validated against the running SceneTree, " +
+					"but ownership/release remains gameplay responsibility."
+				)
+			)
+		return
+	if Values.is_read_only_storage_type(storage_type):
+		_add_value_hint("%s Resource/Object reference storage is read-only." % type_name)
+		return
+	if not Values.is_editable_storage_type(storage_type):
+		_add_value_hint("Unsupported storage type: %s" % type_name)
 		return
 	var kind: String = Values.editor_kind(storage_type)
 	_value_fields["kind"] = kind
@@ -1039,6 +1268,12 @@ func _extract_edited_value() -> Dictionary:
 			return {"ok": true, "value": float((_value_fields["value"] as SpinBox).value)}
 		"string":
 			return {"ok": true, "value": (_value_fields["value"] as LineEdit).text}
+		"node_reference":
+			var node_path_text: String = (_value_fields["value"] as LineEdit).text
+			var parsed_path: Dictionary = Values.parse_node_path_text(node_path_text)
+			if not bool(parsed_path.get("ok", false)):
+				return parsed_path
+			return {"ok": true, "value": node_path_text.strip_edges()}
 		"vector2":
 			return {"ok": true, "value": Vector2(_number_field("x"), _number_field("y"))}
 		"vector3":
@@ -1115,14 +1350,17 @@ func _on_stage_set_pressed() -> void:
 		_set_status("Tags cannot have set-value operations")
 		return
 	var storage_type: int = int(_inspected_entry.get("storage_type", -1))
-	if not Values.is_editable_storage_type(storage_type):
-		_set_status("This storage type is read-only in iteration 2")
+	var present: bool = bool(_inspected_entry.get("present", false))
+	var add_staged: bool = _has_staged_operation("add", component_id)
+	var managed_node: bool = bool(_inspected_entry.get("managed_node", false))
+	var managed_initial_add: bool = managed_node and not present and add_staged
+	if not Values.is_editable_storage_type(storage_type) or (managed_node and not managed_initial_add):
+		_set_status("This reference/storage type is read-only or managed by lifecycle")
 		return
 	if _has_staged_operation("remove", component_id):
 		_set_status("Cannot stage set for a component/tag that is staged for removal")
 		return
-	var present: bool = bool(_inspected_entry.get("present", false))
-	if not present and not _has_staged_operation("add", component_id):
+	if not present and not add_staged:
 		_set_status("Stage Add before staging a set value for a missing component")
 		return
 	var extracted: Dictionary = _extract_edited_value()
@@ -1272,10 +1510,38 @@ func _on_remove_staged_operation_pressed() -> void:
 func _on_apply_batch_pressed() -> void:
 	if _staged_operations.is_empty():
 		return
+	var dangers: Array[String] = []
+	if _batch_has_unmanaged_reference_removal():
+		dangers.append(
+			(
+					"Removing unmanaged reference components only clears ECS references; "
+					+ "gameplay ownership/release is bypassed."
+				)
+		)
 	if not _batch_final_removal_warning().is_empty():
+		dangers.append(FINAL_REMOVAL_WARNING + ".")
+	if not dangers.is_empty():
+		_destroy_confirmation.title = "Confirm mutation risks"
+		_destroy_confirmation.dialog_text = "\n\n".join(dangers) + "\n\nContinue?"
 		_destroy_confirmation.popup_centered()
 		return
 	_apply_staged_batch_now()
+
+
+func _batch_has_unmanaged_reference_removal() -> bool:
+	for operation in _staged_operations:
+		if str(operation.get("op", "")) != "remove":
+			continue
+		var component_id: int = int(operation.get("component_id", 0))
+		var schema_entry: Dictionary = _schema_entry_for_id(component_id)
+		var storage_type: int = int(schema_entry.get("storage_type", -1))
+		var is_unmanaged_reference: bool = (
+			Values.is_reference_storage_type(storage_type)
+			and not bool(schema_entry.get("managed_node", false))
+		)
+		if is_unmanaged_reference:
+			return true
+	return false
 
 
 func _apply_staged_batch_now() -> void:
@@ -1288,6 +1554,8 @@ func _apply_staged_batch_now() -> void:
 		"world_id": _active_world_id,
 		"entity_id": _selected_entity_id,
 		"operations": _staged_operations.duplicate(true),
+		"allow_implicit_destroy": not _batch_final_removal_warning().is_empty(),
+		"allow_reference_lifecycle_bypass": _batch_has_unmanaged_reference_removal(),
 	})
 	if request_id == 0:
 		_set_status("Cannot apply mutation: debugger session is inactive")
@@ -1324,6 +1592,425 @@ func _handle_apply_mutation_response(payload: Dictionary) -> void:
 func _handle_mutation_error_response(response: Dictionary) -> void:
 	_mutation_inflight = false
 	_update_mutation_controls()
+
+
+func _on_create_entity_pressed() -> void:
+	if _active_world_id == 0 or not _session_active:
+		_set_status("Cannot create entity: no active world/session")
+		return
+	_create_component_list.clear()
+	for entry_variant in _schema_entries:
+		var entry: Dictionary = entry_variant
+		var component_id: int = int(entry.get("id", 0))
+		var kind: String = str(entry.get("kind", "component"))
+		var type_name: String = str(entry.get("storage_type_name", ""))
+		var managed_suffix: String = " managed" if bool(entry.get("managed_node", false)) else ""
+		var prefix: String = "C" if kind == "component" else "T"
+		var text: String = "%s %s (%d)" % [prefix, str(entry.get("name", component_id)), component_id]
+		if not type_name.is_empty():
+			text += " : " + type_name
+		text += managed_suffix
+		var index: int = _create_component_list.item_count
+		_create_component_list.add_item(text)
+		_create_component_list.set_item_metadata(index, component_id)
+	_create_values_text.text = ""
+	_create_entity_dialog.popup_centered()
+
+
+func _parse_create_components() -> Dictionary:
+	var selected_indices: PackedInt32Array = _create_component_list.get_selected_items()
+	if selected_indices.is_empty():
+		return {"ok": false, "error": "Select at least one component/tag"}
+	var selected_ids: Array[int] = []
+	for item_index in selected_indices:
+		selected_ids.append(int(_create_component_list.get_item_metadata(item_index)))
+	selected_ids.sort()
+	var selected_lookup: Dictionary[int, bool] = {}
+	for component_id in selected_ids:
+		selected_lookup[component_id] = true
+	var initial_values: Dictionary[int, Dictionary] = {}
+	var lines: PackedStringArray = _create_values_text.text.split("\n", false)
+	for line_index in range(lines.size()):
+		var line: String = lines[line_index].strip_edges()
+		if line.is_empty() or line.begins_with("#"):
+			continue
+		var separator: int = line.find("=")
+		if separator <= 0:
+			return {
+				"ok": false,
+				"error": "Initial value line %d must use component_id=value" % (line_index + 1),
+			}
+		var id_text: String = line.substr(0, separator).strip_edges()
+		if not id_text.is_valid_int():
+			return {"ok": false, "error": "Invalid component id on line %d" % (line_index + 1)}
+		var component_id: int = id_text.to_int()
+		if not selected_lookup.has(component_id):
+			return {"ok": false, "error": "Initial value references unselected id %d" % component_id}
+		if initial_values.has(component_id):
+			return {"ok": false, "error": "Duplicate initial value for id %d" % component_id}
+		var schema_entry: Dictionary = _schema_entry_for_id(component_id)
+		if str(schema_entry.get("kind", "")) == "tag":
+			return {"ok": false, "error": "Tags cannot have initial values: %d" % component_id}
+		var value_text: String = line.substr(separator + 1).strip_edges()
+		var storage_type: int = int(schema_entry.get("storage_type", -1))
+		var value: Variant
+		if Values.is_node_reference_storage_type(storage_type):
+			var parsed_path: Dictionary = Values.parse_node_path_text(value_text)
+			if not bool(parsed_path.get("ok", false)):
+				return {"ok": false, "error": "Invalid NodePath for id %d" % component_id}
+			value = value_text
+		else:
+			var parsed: Dictionary = Values.parse_text_value(storage_type, value_text)
+			if not bool(parsed.get("ok", false)):
+				return {
+					"ok": false,
+					"error": "Invalid initial value for id %d: %s" % [
+						component_id, str(parsed.get("error", "parse error"))
+					],
+				}
+			value = parsed.get("value")
+		initial_values[component_id] = {"has_value": true, "value": value}
+	var components: Array = []
+	for component_id in selected_ids:
+		var entry: Dictionary = {"component_id": component_id}
+		if initial_values.has(component_id):
+			entry.merge(initial_values[component_id], true)
+		else:
+			entry["has_value"] = false
+		components.append(entry)
+	return {"ok": true, "components": components, "error": ""}
+
+
+func _create_entity_now() -> void:
+	var parsed: Dictionary = _parse_create_components()
+	if not bool(parsed.get("ok", false)):
+		_set_status("Cannot create entity: %s" % str(parsed.get("error", "invalid composition")))
+		return
+	var request_id: int = _send_request("create_entity", {
+		"world_id": _active_world_id,
+		"components": parsed.get("components", []),
+	})
+	if request_id == 0:
+		_set_status("Cannot create entity: debugger session is inactive")
+		return
+	_mutation_inflight = true
+	_set_status("Create entity batch sent; refresh/filter the entity list after commit to find it.")
+	_update_mutation_controls()
+
+
+func _handle_create_entity_response(payload: Dictionary) -> void:
+	_mutation_inflight = false
+	_set_status("Create entity committed. Refresh/filter the entity list to find the new entity.")
+	_update_mutation_controls()
+	_send_request("list_archetypes", {"world_id": _active_world_id})
+
+
+func _destroy_confirmation_text() -> String:
+	var unmanaged_names: Array[String] = []
+	var managed_count: int = 0
+	for component_variant in _current_entity_snapshot.get("components", []):
+		var component: Dictionary = component_variant
+		var storage_type: int = int(component.get("storage_type", -1))
+		if not Values.is_reference_storage_type(storage_type):
+			continue
+		if bool(component.get("managed_node", false)):
+			managed_count += 1
+		else:
+			unmanaged_names.append(str(component.get("name", component.get("id", 0))))
+	var lines: Array[String] = [
+		(
+			"Destroy this entity through raw ECS destroy? "
+			+ "Gameplay intent lifecycle is not executed by the debugger."
+		)
+	]
+	if managed_count > 0:
+		lines.append(
+			(
+				"Managed Node lifecycle count: %d. "
+				+ "Registered on_destroy hooks run automatically."
+			) % managed_count
+		)
+	if unmanaged_names.is_empty():
+		lines.append(
+			"No unmanaged Node/Resource/Object reference components are visible in the current snapshot."
+		)
+	else:
+		lines.append(
+			(
+				"WARNING: unmanaged reference component(s) %s will only be cleared from ECS storage; " +
+				"external ownership, pooling and release are bypassed unless gameplay handles them elsewhere."
+			) % ", ".join(unmanaged_names)
+		)
+	lines.append(
+		"Runtime validation repeats the live-entity check before enqueueing the destroy command."
+	)
+	return "\n\n".join(lines)
+
+
+func _on_destroy_entity_pressed() -> void:
+	if not _can_edit_selected_entity():
+		return
+	_explicit_destroy_confirmation.dialog_text = _destroy_confirmation_text()
+	_explicit_destroy_confirmation.popup_centered()
+
+
+func _destroy_selected_entity_now() -> void:
+	if not _can_edit_selected_entity() or _mutation_inflight:
+		return
+	var request_id: int = _send_request("destroy_entity", {
+		"world_id": _active_world_id,
+		"entity_id": _selected_entity_id,
+		"confirm_destroy": true,
+	})
+	if request_id == 0:
+		_set_status("Cannot destroy entity: debugger session is inactive")
+		return
+	_mutation_inflight = true
+	_set_status("Destroy entity sent; waiting for deferred validation/commit…")
+	_update_mutation_controls()
+
+
+func _handle_destroy_entity_response(payload: Dictionary) -> void:
+	_mutation_inflight = false
+	var warnings: Array = payload.get("warnings", [])
+	var warning_suffix: String = ""
+	if not warnings.is_empty():
+		warning_suffix = " Warning: " + "; ".join(warnings)
+	_set_status("Destroy entity committed (raw ECS destroy).%s" % warning_suffix)
+	_update_mutation_controls()
+	_request_selected_entity_snapshot()
+	_send_request("list_archetypes", {"world_id": _active_world_id})
+
+
+func _on_refresh_archetypes_pressed() -> void:
+	if _active_world_id != 0:
+		_send_request("list_archetypes", {"world_id": _active_world_id})
+
+
+func _handle_archetypes_response(payload: Dictionary) -> void:
+	_archetype_rows = (payload.get("archetypes", []) as Array).duplicate(true)
+	_render_archetypes()
+
+
+func _render_archetypes() -> void:
+	if _archetype_tree == null:
+		return
+	_archetype_tree.clear()
+	var root: TreeItem = _archetype_tree.create_item()
+	for row_variant in _archetype_rows:
+		var row_data: Dictionary = row_variant
+		var item: TreeItem = _archetype_tree.create_item(root)
+		var composition: String = str(row_data.get("composition_text", ""))
+		item.set_text(0, composition if not composition.is_empty() else "<empty>")
+		item.set_text(1, str(int(row_data.get("live_count", 0))))
+		item.set_text(2, str(int(row_data.get("chunk_count", 0))))
+		item.set_text(3, str(row_data.get("key", "")))
+		item.set_metadata(0, row_data)
+	_apply_archetype_filter_button.disabled = true
+
+
+func _selected_archetype_row() -> Dictionary:
+	var item: TreeItem = _archetype_tree.get_selected()
+	if item == null:
+		return {}
+	var metadata: Variant = item.get_metadata(0)
+	return metadata if metadata is Dictionary else {}
+
+
+func _on_archetype_selected() -> void:
+	_apply_archetype_filter_button.disabled = _selected_archetype_row().is_empty()
+
+
+func _on_archetype_activated() -> void:
+	_on_apply_archetype_filter_pressed()
+
+
+func _on_apply_archetype_filter_pressed() -> void:
+	var row: Dictionary = _selected_archetype_row()
+	if row.is_empty():
+		return
+	_set_filter_list_selection(_with_list, row.get("filter_with", []))
+	_set_filter_list_selection(_without_list, row.get("filter_without", []))
+	_request_refresh_entities()
+	_set_status("Applied exact archetype composition as entity filter")
+
+
+func _set_filter_list_selection(list: ItemList, ids: Array) -> void:
+	var wanted: Dictionary[int, bool] = {}
+	for id_variant in ids:
+		wanted[int(id_variant)] = true
+	list.deselect_all()
+	for index in range(list.item_count):
+		if wanted.has(int(list.get_item_metadata(index))):
+			list.select(index, false)
+
+
+func _on_refresh_systems_pressed() -> void:
+	if _active_world_id != 0:
+		_send_request("list_systems", {"world_id": _active_world_id})
+
+
+func _handle_systems_response(payload: Dictionary) -> void:
+	_active_world_profiling_available = bool(payload.get("profiling_available", false))
+	if not _active_world_profiling_available:
+		_system_metrics_by_id.clear()
+	_system_group_rows = (payload.get("groups", []) as Array).duplicate(true)
+	_system_rows = (payload.get("systems", []) as Array).duplicate(true)
+	_render_systems()
+
+
+func _configure_systems_tree_columns(profiling_available: bool) -> void:
+	if _systems_tree == null:
+		return
+	_systems_tree.columns = 5 if profiling_available else 4
+	_systems_tree.set_column_title(0, "System")
+	_systems_tree.set_column_title(1, "Group / schedule")
+	_systems_tree.set_column_title(2, "Enabled")
+	if profiling_available:
+		_systems_tree.set_column_title(3, "Tracing")
+		_systems_tree.set_column_title(4, "Metrics / query")
+	else:
+		_systems_tree.set_column_title(3, "Query")
+
+
+func _render_systems() -> void:
+	if _systems_tree == null:
+		return
+	_configure_systems_tree_columns(_active_world_profiling_available)
+	_toggle_system_tracing_button.visible = _active_world_profiling_available
+	_read_system_metrics_button.visible = _active_world_profiling_available
+	_systems_tree.clear()
+	var root: TreeItem = _systems_tree.create_item()
+	for group_variant in _system_group_rows:
+		var group: Dictionary = group_variant
+		var group_item: TreeItem = _systems_tree.create_item(root)
+		group_item.set_text(0, str(group.get("group", "")))
+		group_item.set_text(1, str(group.get("schedule_state", "")))
+		group_item.set_metadata(0, {"kind": "group"})
+		for system_variant in group.get("systems", []):
+			var system_row: Dictionary = (system_variant as Dictionary).duplicate(true)
+			var system_id: int = int(system_row.get("system_instance_id", 0))
+			if _system_metrics_by_id.has(system_id):
+				var metrics_row: Dictionary = _system_metrics_by_id[system_id]
+				for metric_key in SYSTEM_METRIC_KEYS:
+					if metrics_row.has(metric_key):
+						system_row[metric_key] = metrics_row[metric_key]
+			var item: TreeItem = _systems_tree.create_item(group_item)
+			item.set_text(0, str(system_row.get("name", system_id)))
+			item.set_text(1, "%s / %s" % [
+				str(system_row.get("group", "")), str(system_row.get("schedule_state", ""))
+			])
+			item.set_text(2, str(bool(system_row.get("enabled", false))))
+			if _active_world_profiling_available:
+				item.set_text(3, str(bool(system_row.get("tracing_enabled", true))))
+				item.set_text(4, _system_details_text(system_row))
+			else:
+				item.set_text(3, _system_query_text(system_row))
+			system_row["kind"] = "system"
+			item.set_metadata(0, system_row)
+		group_item.collapsed = false
+	_update_system_buttons()
+
+
+func _system_query_text(system_row: Dictionary) -> String:
+	if not bool(system_row.get("query_available", false)):
+		return "query N/A"
+	return "query +%s -%s" % [
+		str(system_row.get("query_with", [])), str(system_row.get("query_without", []))
+	]
+
+
+func _system_details_text(system_row: Dictionary) -> String:
+	var parts: Array[String] = [_system_query_text(system_row)]
+	if system_row.has("invocations"):
+		var matched_text: String = "N/A"
+		if bool(system_row.get("matched_entities_available", false)):
+			matched_text = str(system_row.get("matched_entities", 0))
+		parts.append("runs=%d process=%dus flush=%dus total=%dus matched=%s" % [
+			int(system_row.get("invocations", 0)),
+			int(system_row.get("process_system_time_usec", 0)),
+			int(system_row.get("command_buffer_flush_time_usec", 0)),
+			int(system_row.get("total_time_usec", 0)),
+			matched_text,
+		])
+	return " | ".join(parts)
+
+
+func _selected_system_row() -> Dictionary:
+	var item: TreeItem = _systems_tree.get_selected()
+	if item == null:
+		return {}
+	var metadata: Variant = item.get_metadata(0)
+	if not (metadata is Dictionary) or str((metadata as Dictionary).get("kind", "")) != "system":
+		return {}
+	return metadata
+
+
+func _on_system_selected() -> void:
+	_update_system_buttons()
+
+
+func _update_system_buttons() -> void:
+	var row: Dictionary = _selected_system_row()
+	var has_system: bool = not row.is_empty()
+	_use_system_filter_button.disabled = not has_system or not bool(row.get("query_available", false))
+	_toggle_system_enabled_button.disabled = not has_system
+	_toggle_system_tracing_button.disabled = not has_system
+
+
+func _on_use_system_filter_pressed() -> void:
+	var row: Dictionary = _selected_system_row()
+	if row.is_empty() or not bool(row.get("query_available", false)):
+		return
+	_set_filter_list_selection(_with_list, row.get("query_with", []))
+	_set_filter_list_selection(_without_list, row.get("query_without", []))
+	_request_refresh_entities()
+	_set_status("Applied system query as entity filter")
+
+
+func _on_toggle_system_enabled_pressed() -> void:
+	var row: Dictionary = _selected_system_row()
+	if row.is_empty():
+		return
+	_send_request("set_system_enabled", {
+		"world_id": _active_world_id,
+		"system_instance_id": int(row.get("system_instance_id", 0)),
+		"enabled": not bool(row.get("enabled", false)),
+	})
+	_set_status("System enabled intent queued for frame-end application")
+
+
+func _on_toggle_system_tracing_pressed() -> void:
+	var row: Dictionary = _selected_system_row()
+	if row.is_empty():
+		return
+	_send_request("set_system_tracing", {
+		"world_id": _active_world_id,
+		"system_instance_id": int(row.get("system_instance_id", 0)),
+		"execution_metrics_enabled": not bool(row.get("execution_metrics_enabled", false)),
+	})
+	_set_status("System tracing intent queued for frame-end application")
+
+
+func _on_read_system_metrics_pressed() -> void:
+	var row: Dictionary = _selected_system_row()
+	var payload: Dictionary = {"world_id": _active_world_id}
+	if not row.is_empty():
+		payload["system_instance_id"] = int(row.get("system_instance_id", 0))
+	_send_request("read_system_metrics", payload)
+
+
+func _handle_system_intent_response(_payload: Dictionary) -> void:
+	_set_status("System intent applied at the debugger mutation system tick")
+	_send_request("list_systems", {"world_id": _active_world_id})
+
+
+func _handle_system_metrics_response(payload: Dictionary) -> void:
+	for metrics_variant in payload.get("systems", []):
+		var metrics: Dictionary = metrics_variant
+		_system_metrics_by_id[int(metrics.get("system_instance_id", 0))] = metrics
+	_render_systems()
+	_set_status("System metrics read and reset (single-consumer reset-on-read model)")
 
 
 func _add_tree_row(parent: TreeItem, key: String, value: String) -> TreeItem:

@@ -9,5 +9,5 @@
 - Runtime Probe автоматически регистрируется как autoload editor plugin и симметрично удаляется при выключении plugin.
 - Debugger поддерживает несколько `ECSWorld`, но работает только с registered component/tag ids из world schema.
 - Entity list строится через ad hoc `ECSQuery` filter; значения всех entities массово не передаются.
-- Destroy в итерации 3 остаётся raw ECS destroy с warning: debugger не выполняет gameplay intent lifecycle и не освобождает external Node/Resource сам.
+- Destroy в итерации 3 остаётся raw ECS destroy: debugger не выполняет gameplay intent lifecycle и не освобождает unmanaged external Node/Resource/Object сам. PGDECS 2.7 managed Node components не являются таким bypass, потому что core автоматически вызывает registered `on_destroy`.
 - История изменений ECS не реализуется, потому что честный event stream потребовал бы глубокой интеграции в ядро.

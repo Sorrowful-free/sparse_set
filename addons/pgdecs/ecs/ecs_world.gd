@@ -40,9 +40,14 @@ func _init_runtime() -> void:
 		_ecs_manager = ECSManager.new()
 	_ecs_manager.set_world(self)
 	if _system_runner == null:
-		_system_runner = ECSSystemRunner.new()
+		_system_runner = _create_system_runner()
 	if _system_scheduler == null:
 		_system_scheduler = ECSSystemScheduler.new()
+
+## Factory hook for debugger/test worlds that need a different runner implementation.
+## Production ECSWorld uses the plain runner; the hook is called once during runtime init.
+func _create_system_runner() -> ECSSystemRunner:
+	return ECSSystemRunner.new()
 
 func is_profile_applied() -> bool:
 	return _profile_applied

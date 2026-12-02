@@ -76,6 +76,17 @@ func test_summarize_variant_serializes_object_as_summary_only() -> void:
 
 func test_protocol_capture_messages_are_shared_and_normalized() -> void:
 	assert_eq(Protocol.capture_message("ping"), "pgdecs_debugger:ping")
+	for op in [
+		"create_entity",
+		"destroy_entity",
+		"list_archetypes",
+		"list_systems",
+		"set_system_enabled",
+		"set_system_tracing",
+		"read_system_metrics",
+	]:
+		assert_eq(Protocol.capture_message(op), "pgdecs_debugger:%s" % op)
+		assert_eq(Protocol.normalize_capture_message(Protocol.capture_message(op)), op)
 	assert_eq(
 		Protocol.normalize_capture_message("pgdecs_debugger:response"),
 		"response"

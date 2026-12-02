@@ -176,6 +176,17 @@ func test_get_component_ids_returns_query_components() -> void:
 	var query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).with_component(HEALTH_ID).build(ecs)
 	assert_eq(query.get_component_ids(), PackedInt64Array([POSITION_ID, HEALTH_ID]))
 
+func test_get_without_component_ids_returns_negative_filter() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
+	ecs.register_component(HEALTH_ID, ECSComponent.Type.PACKED_INT32)
+	ecs.register_component(TAG_ID, ECSComponent.Type.PACKED_INT32)
+	var query: ECSQuery = ECSQueryBuilder.new() \
+		.with_component(POSITION_ID) \
+		.without_component(TAG_ID) \
+		.build(ecs)
+	assert_eq(query.get_without_component_ids(), PackedInt64Array([TAG_ID]))
+
 func test_query_chunk_exposes_versions() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)

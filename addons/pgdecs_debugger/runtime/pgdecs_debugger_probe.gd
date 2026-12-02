@@ -10,6 +10,7 @@ const Protocol = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_prot
 const MutationSystem = preload(
 	"res://addons/pgdecs_debugger/runtime/pgdecs_debugger_mutation_system.gd"
 )
+const DebugSystemRunner = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd")
 const Values = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_values.gd")
 
 var _capture_registered: bool = false
@@ -67,6 +68,20 @@ func _handle_debugger_message(message: String, data: Array) -> bool:
 			result = _handle_get_entity(request)
 		"apply_entity_mutation":
 			result = handle_apply_entity_mutation_request(request)
+		"create_entity":
+			result = handle_create_entity_request(request)
+		"destroy_entity":
+			result = handle_destroy_entity_request(request)
+		"list_archetypes":
+			result = handle_list_archetypes_request(request)
+		"list_systems":
+			result = handle_list_systems_request(request)
+		"set_system_enabled":
+			result = handle_set_system_enabled_request(request)
+		"set_system_tracing":
+			result = handle_set_system_tracing_request(request)
+		"read_system_metrics":
+			result = handle_read_system_metrics_request(request)
 		_:
 			result = _error_result("Unknown pgdecs_debugger operation: %s" % op)
 	if bool(result.get("async", false)):
@@ -127,7 +142,14 @@ func _world_info(world: ECSWorld) -> Dictionary:
 		"name": str(world.name),
 		"path": str(world.get_path()) if world.is_inside_tree() else "",
 		"profile_applied": world.is_profile_applied(),
+		"profiling_available": _debug_runner(world) != null,
 	}
+
+
+func _debug_runner(world: ECSWorld):
+	if world == null:
+		return null
+	return world.get_system_runner() as DebugSystemRunner
 
 
 func _find_world(world_id: int) -> ECSWorld:
@@ -229,15 +251,24 @@ func _handle_get_schema(request: Dictionary) -> Dictionary:
 	var components: Dictionary = context["components"]
 	var component_ids: Array = components.keys()
 	component_ids.sort()
+	var manager: ECSManager = world.get_ecs_manager()
 	for component_id_variant in component_ids:
 		var component_id: int = int(component_id_variant)
 		var storage_type: int = int(components[component_id_variant])
+		var managed_node: bool = manager != null and manager.has_node_lifecycle(component_id)
+		var node_reference: bool = Values.is_node_reference_storage_type(storage_type)
 		components_out.append({
 			"id": component_id,
 			"name": Schema.display_name_for_id(names, component_id, "Component"),
 			"kind": "component",
 			"storage_type": storage_type,
 			"storage_type_name": Schema.component_type_name(storage_type),
+			"managed_node": managed_node,
+			"node_reference": node_reference,
+			"reference_editable": node_reference and not managed_node,
+			"reference_read_only": Values.is_reference_storage_type(storage_type) and (
+				not node_reference or managed_node
+			),
 		})
 	return _ok_result({
 		"world": _world_info(world),
@@ -393,6 +424,8 @@ func handle_apply_entity_mutation_request(request: Dictionary) -> Dictionary:
 		"world_id": int(request.get("world_id", 0)),
 		"entity_id": entity_id,
 		"operations": operations,
+		"allow_implicit_destroy": bool(request.get("allow_implicit_destroy", false)),
+		"allow_reference_lifecycle_bypass": bool(request.get("allow_reference_lifecycle_bypass", false)),
 	})
 	if not bool(submit_result.get("ok", false)):
 		return _error_result(str(submit_result.get("error", "Mutation batch was rejected")))
@@ -400,6 +433,74 @@ func handle_apply_entity_mutation_request(request: Dictionary) -> Dictionary:
 	_pending_mutation_requests[request_id] = {
 		"world_id": int(request.get("world_id", 0)),
 		"entity_id": entity_id,
+	}
+	return {"ok": true, "async": true, "payload": {}, "error": ""}
+
+
+## Accepts one deferred create request. Composition and initial values travel in the
+## same serializable request; the real id is intentionally absent from the response.
+func handle_create_entity_request(request: Dictionary) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	var components_variant: Variant = request.get("components", null)
+	if not (components_variant is Array):
+		return _error_result("create_entity requires a components Array")
+	if (components_variant as Array).is_empty():
+		return _error_result("create_entity requires at least one component/tag")
+	var schema_context: Dictionary = _schema_context_for_world(world)
+	if not bool(schema_context.get("ok", false)):
+		return _error_result(str(schema_context.get("error", "Invalid ECS schema")))
+	var attachment: Dictionary = _ensure_mutation_system(world, schema_context)
+	if not bool(attachment.get("ok", false)):
+		return _error_result(str(attachment.get("error", "Mutation system is unavailable")))
+	var mutation_system = attachment["system"]
+	var submit_result: Dictionary = mutation_system.submit_create_batch({
+		"request_id": int(request.get("request_id", 0)),
+		"world_id": int(request.get("world_id", 0)),
+		"components": components_variant,
+	})
+	if not bool(submit_result.get("ok", false)):
+		return _error_result(str(submit_result.get("error", "Create batch was rejected")))
+	var request_id: int = int(request.get("request_id", 0))
+	_pending_mutation_requests[request_id] = {
+		"world_id": int(request.get("world_id", 0)),
+		"op": "create_entity",
+	}
+	return {"ok": true, "async": true, "payload": {}, "error": ""}
+
+
+## Accepts a separate explicit raw ECS destroy operation. Gameplay intent lifecycle is
+## outside the debugger; managed Node hooks are core behavior and run automatically.
+func handle_destroy_entity_request(request: Dictionary) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	var entity_id: int = int(request.get("entity_id", 0))
+	if entity_id == 0:
+		return _error_result("Invalid entity handle 0")
+	var schema_context: Dictionary = _schema_context_for_world(world)
+	if not bool(schema_context.get("ok", false)):
+		return _error_result(str(schema_context.get("error", "Invalid ECS schema")))
+	var attachment: Dictionary = _ensure_mutation_system(world, schema_context)
+	if not bool(attachment.get("ok", false)):
+		return _error_result(str(attachment.get("error", "Mutation system is unavailable")))
+	var mutation_system = attachment["system"]
+	var submit_result: Dictionary = mutation_system.submit_destroy_batch({
+		"request_id": int(request.get("request_id", 0)),
+		"world_id": int(request.get("world_id", 0)),
+		"entity_id": entity_id,
+		"confirm_destroy": bool(request.get("confirm_destroy", false)),
+		"confirmed": bool(request.get("confirmed", false)),
+		"allow_destroy": bool(request.get("allow_destroy", false)),
+	})
+	if not bool(submit_result.get("ok", false)):
+		return _error_result(str(submit_result.get("error", "Destroy batch was rejected")))
+	var request_id: int = int(request.get("request_id", 0))
+	_pending_mutation_requests[request_id] = {
+		"world_id": int(request.get("world_id", 0)),
+		"entity_id": entity_id,
+		"op": "destroy_entity",
 	}
 	return {"ok": true, "async": true, "payload": {}, "error": ""}
 
@@ -442,9 +543,11 @@ func _ensure_mutation_system(world: ECSWorld, schema_context: Dictionary) -> Dic
 		world_instance_id,
 		schema_context.get("components", {}),
 		schema_context.get("tags", []),
-		selected_group
+		selected_group,
+		runner
 	)
 	mutation_system.batch_completed.connect(_on_mutation_batch_completed)
+	mutation_system.system_intent_completed.connect(_on_system_intent_completed)
 	runner.add_system(mutation_system, selected_group)
 	_mutation_systems_by_world[world_instance_id] = {
 		"system": mutation_system,
@@ -465,11 +568,294 @@ func _on_mutation_batch_completed(result: Dictionary) -> void:
 	_pending_mutation_requests.erase(request_id)
 	_send_response(
 		request_id,
-		"apply_entity_mutation",
+		str(result.get("op", "apply_entity_mutation")),
 		bool(result.get("ok", false)),
 		result.get("payload", {}),
 		str(result.get("error", ""))
 	)
+
+
+func _on_system_intent_completed(result: Dictionary) -> void:
+	var request_id: int = int(result.get("request_id", 0))
+	_pending_mutation_requests.erase(request_id)
+	_send_response(
+		request_id,
+		str(result.get("op", "set_system_enabled")),
+		bool(result.get("ok", false)),
+		result.get("payload", {}),
+		str(result.get("error", ""))
+	)
+
+
+## Read-only archetype inventory. The filter fields intentionally represent exact
+## archetype composition: WITH all archetype ids and WITHOUT every other registered id.
+func handle_list_archetypes_request(request: Dictionary) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	var manager: ECSManager = world.get_ecs_manager()
+	if manager == null:
+		return _error_result("ECS manager is unavailable")
+	var schema_context: Dictionary = _schema_context_for_world(world)
+	if not bool(schema_context.get("ok", false)):
+		return _error_result(str(schema_context.get("error", "Invalid ECS schema")))
+	var registered_ids: Array[int] = []
+	for tag_id in schema_context.get("tags", []):
+		registered_ids.append(int(tag_id))
+	var components: Dictionary = schema_context.get("components", {})
+	for component_id_variant in components.keys():
+		registered_ids.append(int(component_id_variant))
+	registered_ids.sort()
+	var names: Dictionary = schema_context.get("names", {})
+	var rows: Array = []
+	for archetype: ECSArchetype in manager.get_archetypes():
+		if archetype == null:
+			continue
+		var ids: Array[int] = Utils.ids_to_array(archetype.get_component_ids())
+		ids.sort()
+		var present_lookup: Dictionary[int, bool] = {}
+		var composition_entries: Array = []
+		var name_parts: Array[String] = []
+		for component_id in ids:
+			present_lookup[component_id] = true
+			var is_tag: bool = manager.is_tag(component_id)
+			var kind: String = "Tag" if is_tag else "Component"
+			var display_name: String = Schema.display_name_for_id(names, component_id, kind)
+			name_parts.append(display_name)
+			composition_entries.append({
+				"id": component_id,
+				"name": display_name,
+				"kind": "tag" if is_tag else "component",
+			})
+		var without_ids: Array[int] = []
+		for registered_id in registered_ids:
+			if not present_lookup.has(registered_id):
+				without_ids.append(registered_id)
+		var id_strings: Array[String] = []
+		for component_id in ids:
+			id_strings.append(str(component_id))
+		rows.append({
+			"key": ",".join(id_strings),
+			"component_ids": ids,
+			"composition": composition_entries,
+			"composition_text": ", ".join(name_parts),
+			"live_count": archetype.get_live_count(),
+			"chunk_count": archetype.get_dense_chunk_indices().size(),
+			"filter_with": ids.duplicate(),
+			"filter_without": without_ids,
+		})
+	rows.sort_custom(func(a: Variant, b: Variant) -> bool:
+		return str((a as Dictionary).get("key", "")) < str((b as Dictionary).get("key", ""))
+	)
+	return _ok_result({"world": _world_info(world), "archetypes": rows})
+
+
+## Read-only systems inventory grouped by runner order. Debugger mutation systems are
+## deliberately hidden because they are tooling implementation details, not gameplay systems.
+func handle_list_systems_request(request: Dictionary) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	var runner: ECSSystemRunner = world.get_system_runner()
+	var scheduler: ECSSystemScheduler = world.get_system_scheduler()
+	if runner == null or scheduler == null:
+		return _error_result("ECS system runner or scheduler is unavailable")
+	var groups_out: Array = []
+	var flat_systems: Array = []
+	var debug_runner = runner as DebugSystemRunner
+	for group: StringName in runner.get_groups():
+		var schedule_state: String = _schedule_state_for_group(scheduler, group)
+		var system_rows: Array = []
+		for system: ECSSystemBase in runner.get_systems_in_group(group):
+			if system.get_script() == MutationSystem:
+				continue
+			var tracing_enabled: Variant = null
+			if debug_runner != null:
+				tracing_enabled = debug_runner.is_system_tracing_enabled(system)
+			var info: Dictionary = build_system_info(system, group, schedule_state, tracing_enabled)
+			system_rows.append(info)
+			flat_systems.append(info)
+		groups_out.append({
+			"group": str(group),
+			"schedule_state": schedule_state,
+			"manual_only": schedule_state == "manual",
+			"systems": system_rows,
+		})
+	return _ok_result({
+		"world": _world_info(world),
+		"profiling_available": debug_runner != null,
+		"groups": groups_out,
+		"systems": flat_systems,
+	})
+
+
+func _schedule_state_for_group(scheduler: ECSSystemScheduler, group: StringName) -> String:
+	if scheduler.get_manual_groups().has(group):
+		return "manual"
+	if scheduler.get_physics_groups().has(group):
+		return "physics"
+	if scheduler.get_process_groups().has(group):
+		return "process"
+	return "unscheduled"
+
+
+func build_system_info(
+	system: ECSSystemBase,
+	group: StringName,
+	schedule_state: String,
+	tracing_enabled: Variant = null
+) -> Dictionary:
+	var query_with: Array[int] = []
+	var query_without: Array[int] = []
+	var query_available: bool = false
+	var chunk_system: ECSSystemChunkBase = system as ECSSystemChunkBase
+	if chunk_system != null:
+		var query: ECSQuery = chunk_system.get_query()
+		if query != null:
+			query_available = true
+			query_with = Utils.ids_to_array(query.get_component_ids())
+			query_without = Utils.ids_to_array(query.get_without_component_ids())
+	var script: Script = system.get_script() as Script
+	var display_name: String = "ECSSystem"
+	var script_path: String = ""
+	var global_name: String = ""
+	if script != null:
+		script_path = script.resource_path
+		global_name = script.get_global_name()
+		if not global_name.is_empty():
+			display_name = global_name
+		elif not script_path.is_empty():
+			display_name = script_path.get_file().get_basename()
+	var info: Dictionary = {
+		"system_instance_id": system.get_instance_id(),
+		"name": display_name,
+		"script_path": script_path,
+		"group": str(group),
+		"schedule_state": schedule_state,
+		"manual_only": schedule_state == "manual",
+		"enabled": system.enabled,
+		"chunk_system": chunk_system != null,
+		"use_worker_pool": chunk_system.use_worker_pool if chunk_system != null else false,
+		"query_available": query_available,
+		"query_with": query_with,
+		"query_without": query_without,
+	}
+	if tracing_enabled != null:
+		info["tracing_enabled"] = bool(tracing_enabled)
+	return info
+
+
+func _find_visible_system(world: ECSWorld, system_instance_id: int) -> ECSSystemBase:
+	var runner: ECSSystemRunner = world.get_system_runner()
+	if runner == null:
+		return null
+	for group: StringName in runner.get_groups():
+		for system: ECSSystemBase in runner.get_systems_in_group(group):
+			if system.get_script() == MutationSystem:
+				continue
+			if system.get_instance_id() == system_instance_id:
+				return system
+	return null
+
+
+func handle_set_system_enabled_request(request: Dictionary) -> Dictionary:
+	return _handle_system_intent_request(request, false)
+
+
+func handle_set_system_tracing_request(request: Dictionary) -> Dictionary:
+	return _handle_system_intent_request(request, true)
+
+
+func _handle_system_intent_request(request: Dictionary, tracing_mode: bool) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	if tracing_mode and _debug_runner(world) == null:
+		return _error_result("System tracing requires a world created as PGDECSDebugWorld")
+	var system_instance_id: int = int(request.get("system_instance_id", 0))
+	var system: ECSSystemBase = _find_visible_system(world, system_instance_id)
+	if system == null:
+		return _error_result("System not found or is hidden debugger infrastructure")
+	var schema_context: Dictionary = _schema_context_for_world(world)
+	if not bool(schema_context.get("ok", false)):
+		return _error_result(str(schema_context.get("error", "Invalid ECS schema")))
+	var attachment: Dictionary = _ensure_mutation_system(world, schema_context)
+	if not bool(attachment.get("ok", false)):
+		return _error_result(str(attachment.get("error", "Mutation system is unavailable")))
+	var response_op: String = "set_system_tracing" if tracing_mode else "set_system_enabled"
+	var enabled_value: Variant = null
+	var tracing_value: Variant = null
+	if tracing_mode:
+		tracing_value = bool(request.get("tracing_enabled", false))
+	else:
+		enabled_value = bool(request.get("enabled", true))
+	var mutation_system = attachment["system"]
+	var submit_result: Dictionary = mutation_system.submit_system_intent(
+		system,
+		int(request.get("request_id", 0)),
+		enabled_value,
+		tracing_value,
+		response_op
+	)
+	if not bool(submit_result.get("ok", false)):
+		return _error_result(str(submit_result.get("error", "System intent was rejected")))
+	_pending_mutation_requests[int(request.get("request_id", 0))] = {
+		"world_id": int(request.get("world_id", 0)),
+		"system_instance_id": system_instance_id,
+		"op": response_op,
+	}
+	return {"ok": true, "async": true, "payload": {}, "error": ""}
+
+
+## Reset-on-read metrics endpoint for PGDECSDebugWorld only. It intentionally assumes
+## a single debugger consumer: every read resets counters for systems in the response.
+func handle_read_system_metrics_request(request: Dictionary) -> Dictionary:
+	var world: ECSWorld = _require_world(request)
+	if world == null:
+		return _error_result("ECSWorld not found or no longer exists")
+	var runner: ECSSystemRunner = world.get_system_runner()
+	var scheduler: ECSSystemScheduler = world.get_system_scheduler()
+	if runner == null or scheduler == null:
+		return _error_result("ECS system runner or scheduler is unavailable")
+	var debug_runner = runner as DebugSystemRunner
+	if debug_runner == null:
+		return _error_result("System metrics require a world created as PGDECSDebugWorld")
+	var wanted_system_id: int = int(request.get("system_instance_id", 0))
+	if wanted_system_id != 0 and _find_visible_system(world, wanted_system_id) == null:
+		return _error_result("System not found or is hidden debugger infrastructure")
+	var snapshots: Dictionary = {}
+	for snapshot_variant in debug_runner.consume_metrics_snapshot(wanted_system_id):
+		var snapshot: Dictionary = snapshot_variant
+		snapshots[int(snapshot.get("system_instance_id", 0))] = snapshot
+	var rows: Array = []
+	for group: StringName in runner.get_groups():
+		var schedule_state: String = _schedule_state_for_group(scheduler, group)
+		for system: ECSSystemBase in runner.get_systems_in_group(group):
+			if system.get_script() == MutationSystem:
+				continue
+			var system_id: int = system.get_instance_id()
+			if wanted_system_id != 0 and system_id != wanted_system_id:
+				continue
+			if not snapshots.has(system_id):
+				continue
+			var metrics: Dictionary = (snapshots[system_id] as Dictionary).duplicate(true)
+			var info: Dictionary = build_system_info(
+				system,
+				group,
+				schedule_state,
+				debug_runner.is_system_tracing_enabled(system)
+			)
+			for key in info.keys():
+				metrics[key] = info[key]
+			rows.append(metrics)
+	return _ok_result({
+		"world": _world_info(world),
+		"profiling_available": true,
+		"systems": rows,
+		"reset_on_read": true,
+		"single_consumer": true,
+		"matched_entities_semantics": "current query match count, not processed count",
+	})
 
 
 ## Public for unit-level verification and intentionally read-only.
@@ -516,15 +902,27 @@ func build_entity_snapshot(world: ECSWorld, manager: ECSManager, entity_id: int)
 			continue
 		if components_schema.has(component_id):
 			var storage_type: int = int(components_schema[component_id])
+			var managed_node: bool = manager.has_node_lifecycle(component_id)
+			var node_reference: bool = Values.is_node_reference_storage_type(storage_type)
 			entry["storage_type"] = storage_type
 			entry["storage_type_name"] = Schema.component_type_name(storage_type)
+			entry["managed_node"] = managed_node
+			entry["node_reference"] = node_reference
+			entry["reference_editable"] = node_reference and not managed_node
+			entry["reference_read_only"] = Values.is_reference_storage_type(storage_type) and (
+				not node_reference or managed_node
+			)
 		var component_array: ECSComponentBaseArray = manager.get_component_array(component_id)
 		if component_array == null:
 			entry["text"] = "<missing storage>"
 			entry["error"] = "missing storage"
 		elif component_array.has_method("get_component"):
 			var value: Variant = component_array.call("get_component", entity_id)
-			if entry.has("storage_type") and Values.is_editable_storage_type(int(entry["storage_type"])):
+			if (
+				entry.has("storage_type")
+				and Values.is_editable_storage_type(int(entry["storage_type"]))
+				and not Values.is_reference_storage_type(int(entry["storage_type"]))
+			):
 				entry["value"] = value
 			var summary: Dictionary = Utils.summarize_variant(value)
 			for summary_key in summary.keys():

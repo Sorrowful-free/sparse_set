@@ -45,6 +45,10 @@ func match(entity_id: int) -> bool:
 func get_component_ids() -> PackedInt64Array:
 	return _component_ids
 
+## Read-only observability accessor для tooling и inspector panels.
+func get_without_component_ids() -> PackedInt64Array:
+	return _without_component_ids
+
 func get_entity_ids() -> PackedInt64Array:
 	var result: PackedInt64Array = PackedInt64Array()
 	var run_count: int = begin_chunk_run()

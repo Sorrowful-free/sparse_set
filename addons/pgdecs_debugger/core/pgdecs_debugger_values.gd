@@ -118,18 +118,96 @@ static func is_reference_storage_type(storage_type: int) -> bool:
 	].has(storage_type)
 
 
-## Iteration 2 deliberately refuses object references. NODEPATH itself is a value type.
+static func is_node_reference_storage_type(storage_type: int) -> bool:
+	return ECSComponent.is_node_storage_type(storage_type)
+
+
+## Resource/Object/RefCounted references remain read-only. Node-derived references can be
+## repointed only when the concrete component is unmanaged; managed lifecycle is runtime metadata.
 static func is_read_only_storage_type(storage_type: int) -> bool:
-	return is_reference_storage_type(storage_type)
+	return is_reference_storage_type(storage_type) and not is_node_reference_storage_type(storage_type)
 
 
 static func is_editable_storage_type(storage_type: int) -> bool:
+	if is_node_reference_storage_type(storage_type):
+		return true
 	var supported: bool = expected_variant_type(storage_type) != TYPE_NIL
 	return supported and not is_read_only_storage_type(storage_type)
 
 
+static func node_matches_storage_type(storage_type: int, value: Variant) -> bool:
+	if not (value is Node):
+		return false
+	match storage_type:
+		ECSComponent.Type.NODE:
+			return true
+		ECSComponent.Type.NODE2D:
+			return value is Node2D
+		ECSComponent.Type.NODE3D:
+			return value is Node3D
+		ECSComponent.Type.ANIMATION_PLAYER:
+			return value is AnimationPlayer
+		ECSComponent.Type.ANIMATION_TREE:
+			return value is AnimationTree
+		ECSComponent.Type.MESH_INSTANCE_2D:
+			return value is MeshInstance2D
+		ECSComponent.Type.MESH_INSTANCE_3D:
+			return value is MeshInstance3D
+		ECSComponent.Type.MULTI_MESH_INSTANCE_2D:
+			return value is MultiMeshInstance2D
+		ECSComponent.Type.MULTI_MESH_INSTANCE_3D:
+			return value is MultiMeshInstance3D
+		ECSComponent.Type.RIGID_BODY_2D:
+			return value is RigidBody2D
+		ECSComponent.Type.RIGID_BODY_3D:
+			return value is RigidBody3D
+		ECSComponent.Type.CHARACTER_BODY_2D:
+			return value is CharacterBody2D
+		ECSComponent.Type.CHARACTER_BODY_3D:
+			return value is CharacterBody3D
+		ECSComponent.Type.STATIC_BODY_2D:
+			return value is StaticBody2D
+		ECSComponent.Type.STATIC_BODY_3D:
+			return value is StaticBody3D
+		ECSComponent.Type.AREA_2D:
+			return value is Area2D
+		ECSComponent.Type.AREA_3D:
+			return value is Area3D
+		ECSComponent.Type.COLLISION_SHAPE_2D:
+			return value is CollisionShape2D
+		ECSComponent.Type.COLLISION_SHAPE_3D:
+			return value is CollisionShape3D
+		ECSComponent.Type.COLLISION_POLYGON_2D:
+			return value is CollisionPolygon2D
+		ECSComponent.Type.COLLISION_POLYGON_3D:
+			return value is CollisionPolygon3D
+		ECSComponent.Type.NAVIGATION_AGENT_2D:
+			return value is NavigationAgent2D
+		ECSComponent.Type.NAVIGATION_AGENT_3D:
+			return value is NavigationAgent3D
+		ECSComponent.Type.TIMER:
+			return value is Timer
+		_:
+			return false
+
+
+## Accepts plain `/root/x` text and legacy `NodePath("/root/x")` display text.
+static func parse_node_path_text(text: String) -> Dictionary:
+	var trimmed: String = text.strip_edges()
+	if trimmed.begins_with("NodePath(") and trimmed.ends_with(")"):
+		var inner: String = trimmed.substr("NodePath(".length(), trimmed.length() - "NodePath()".length())
+		var unquoted: Variant = str_to_var(inner)
+		if unquoted is String:
+			trimmed = unquoted
+	if trimmed.is_empty():
+		return _error_result("NodePath must not be empty")
+	return {"ok": true, "value": NodePath(trimmed), "error": ""}
+
+
 ## UI kind for scalar structured editors. All other editable values use validated text input.
 static func editor_kind(storage_type: int) -> String:
+	if is_node_reference_storage_type(storage_type):
+		return "node_reference"
 	if storage_type == ECSComponent.Type.BOOL:
 		return "bool"
 	if [
@@ -185,7 +263,7 @@ static func editor_kind(storage_type: int) -> String:
 
 static func validate_value(storage_type: int, value: Variant) -> Dictionary:
 	if is_read_only_storage_type(storage_type):
-		return _error_result("Storage type is read-only in iteration 2")
+		return _error_result("Resource/Object reference storage is read-only")
 	var expected_type: int = expected_variant_type(storage_type)
 	if expected_type == TYPE_NIL:
 		return _error_result("Unsupported storage type: %d" % storage_type)
@@ -201,7 +279,7 @@ static func validate_value(storage_type: int, value: Variant) -> Dictionary:
 ## Parses fallback text input using explicit scalar rules first and str_to_var for complex values.
 static func parse_text_value(storage_type: int, text: String) -> Dictionary:
 	if is_read_only_storage_type(storage_type):
-		return _error_result("Storage type is read-only in iteration 2")
+		return _error_result("Resource/Object reference storage is read-only")
 	var expected_type: int = expected_variant_type(storage_type)
 	if expected_type == TYPE_NIL:
 		return _error_result("Unsupported storage type: %d" % storage_type)
@@ -232,7 +310,7 @@ static func parse_text_value(storage_type: int, text: String) -> Dictionary:
 			else:
 				parsed = StringName(text)
 		TYPE_NODE_PATH:
-			parsed = NodePath(text)
+			parsed = NodePath(trimmed)
 		_:
 			parsed = str_to_var(trimmed)
 			if parsed == null:
@@ -251,6 +329,8 @@ static func value_to_text(value: Variant) -> String:
 	if value is String:
 		return value
 	if typeof(value) == TYPE_STRING_NAME:
+		return str(value)
+	if typeof(value) == TYPE_NODE_PATH:
 		return str(value)
 	return var_to_str(value)
 

@@ -11,13 +11,18 @@ class RunSystem extends ECSSystemBase:
 
 class UpdateCountSystem extends ECSSystemBase:
 	var update_count: int = 0
-	func process_system(delta: float) -> void:
+	func process_system(_delta: float) -> void:
 		update_count += 1
 
 class ChunkCountSystem extends ECSSystemChunkBase:
 	var total_processed: int = 0
 	func build_query() -> ECSQuery:
-		return ECSQueryBuilder.new().with_component(POSITION_ID).with_component(HEALTH_ID).build(get_ecs_manager())
+		return (
+			ECSQueryBuilder.new()
+			.with_component(POSITION_ID)
+			.with_component(HEALTH_ID)
+			.build(get_ecs_manager())
+		)
 	func process_chunk(chunk: ECSQueryChunk, _delta: float) -> void:
 		total_processed += chunk.get_entity_count()
 
@@ -39,33 +44,44 @@ func test_command_buffer_executed_after_run() -> void:
 	var run: ECSSystemRunner = ECSSystemRunner.new()
 	var sys: RunSystem = RunSystem.new(ecs)
 	run.add_system(sys)
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs).get_entity_ids().size(), 0)
+	var empty_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
+	assert_eq(empty_query.get_entity_ids().size(), 0)
 	run.run(0.0)
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs).get_entity_ids().size(), 1)
+	var created_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
+	assert_eq(created_query.get_entity_ids().size(), 1)
 
 func test_chunk_system_processes_all_entities() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
 	ecs.register_component(HEALTH_ID, ECSComponent.Type.PACKED_INT32)
-	var ids: PackedInt64Array = ecs.create_entities_packed(10, PackedInt64Array([POSITION_ID, HEALTH_ID]))
+	var component_ids: PackedInt64Array = PackedInt64Array([POSITION_ID, HEALTH_ID])
+	var ids: PackedInt64Array = ecs.create_entities_packed(10, component_ids)
 	var sys: ChunkCountSystem = ChunkCountSystem.new(ecs)
 	var run: ECSSystemRunner = ECSSystemRunner.new()
 	run.add_system(sys)
 	run.run(0.0)
 	assert_eq(sys.total_processed, ids.size())
 
-## При use_worker_pool накопление в process_chunk не потокобезопасно; проверяем только что раннер отрабатывает.
+## При use_worker_pool накопление в process_chunk не потокобезопасно.
+## Проверяем только что раннер отрабатывает.
 func test_chunk_system_worker_pool_runs() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
 	ecs.register_component(HEALTH_ID, ECSComponent.Type.PACKED_INT32)
-	var ids: PackedInt64Array = ecs.create_entities_packed(10, PackedInt64Array([POSITION_ID, HEALTH_ID]))
+	var component_ids: PackedInt64Array = PackedInt64Array([POSITION_ID, HEALTH_ID])
+	var ids: PackedInt64Array = ecs.create_entities_packed(10, component_ids)
 	var sys: ChunkCountSystem = ChunkCountSystem.new(ecs)
 	sys.use_worker_pool = true
 	var run: ECSSystemRunner = ECSSystemRunner.new()
 	run.add_system(sys)
 	run.run(0.0)
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).with_component(HEALTH_ID).build(ecs).get_entity_ids().size(), ids.size())
+	var matched_query: ECSQuery = (
+		ECSQueryBuilder.new()
+		.with_component(POSITION_ID)
+		.with_component(HEALTH_ID)
+		.build(ecs)
+	)
+	assert_eq(matched_query.get_entity_ids().size(), ids.size())
 
 class DestroyViaBufferSystem extends ECSSystemBase:
 	var target_id: int = 0
@@ -139,9 +155,11 @@ func test_per_group_flush_mode() -> void:
 	sys.command_buffer_flush_mode = ECSSystemBase.CommandBufferFlushMode.PER_GROUP
 	var run: ECSSystemRunner = ECSSystemRunner.new()
 	run.add_system(sys)
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs).get_entity_ids().size(), 0)
+	var empty_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
+	assert_eq(empty_query.get_entity_ids().size(), 0)
 	run.run_group(ECSSystemRunGroups.DEFAULT, 0.0)
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs).get_entity_ids().size(), 1)
+	var created_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
+	assert_eq(created_query.get_entity_ids().size(), 1)
 
 class ManualFlushSystem extends ECSSystemBase:
 	func process_system(_delta: float) -> void:
@@ -155,6 +173,8 @@ func test_manual_flush_mode() -> void:
 	var run: ECSSystemRunner = ECSSystemRunner.new()
 	run.add_system(sys)
 	run.run_group(ECSSystemRunGroups.DEFAULT, 0.0)
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs).get_entity_ids().size(), 0)
+	var empty_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
+	assert_eq(empty_query.get_entity_ids().size(), 0)
 	run.flush_manual_command_buffers()
-	assert_eq(ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs).get_entity_ids().size(), 1)
+	var created_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
+	assert_eq(created_query.get_entity_ids().size(), 1)

@@ -292,6 +292,7 @@ var query := ECSQueryBuilder.new()
 | `get_chunks()` | ссылки на pooled views текущего run; **не** сохранять между вызовами |
 | `get_entity_ids()` | плоский список handle; дорого на больших мирах |
 | `match(entity_id)` | точечная проверка |
+| `get_component_ids()` / `get_without_component_ids()` | read-only introspection фильтра для tooling/inspector panels; не hot path |
 
 ### ECSQueryChunk
 
@@ -361,6 +362,14 @@ runner.flush_manual_command_buffers()   # MANUAL mode
 ```
 
 По умолчанию `command_buffer_flush_mode = PER_SYSTEM`: `execute()` буфера **после каждой системы** в `run_group`. GC архетипов — в `ECSWorld._process` (конец кадра), не в раннере.
+
+### Opt-in execution metrics
+
+`ECSSystemBase.execution_metrics_enabled` по умолчанию `false`. В выключенном состоянии runner выполняет только boolean checks: тайминги не измеряются и метрики не аллоцируются. Это маленький observability API для tooling/debugger, а не gameplay profiling framework.
+
+`system.get_execution_metrics(reset_on_read = true)` возвращает cumulative counters и по умолчанию сбрасывает их после чтения. Модель одного consumer: несколько независимых profiler'ов будут сбрасывать данные друг друга. `total_time_usec` всегда равен `process_system_time_usec + command_buffer_flush_time_usec`.
+
+Для `ECSSystemChunkBase` дополнительно собираются фактически обработанные `entities_processed`/`chunks_processed`, счётчики main/thread-pool runs и worker task count. Для обычной `ECSSystemBase` эти поля равны `null`, потому что у non-chunk системы нет гарантированного query или понятия processed entities. При необходимости tooling может отдельно показать best-effort current query match count, не подменяя им `entities_processed`.
 
 ### Группы и расписание (настройка в игре)
 
