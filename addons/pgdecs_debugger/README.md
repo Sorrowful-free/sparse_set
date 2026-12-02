@@ -41,6 +41,8 @@ Execution is strictly validated at the execution tick, immediately before comman
 
 There is no rollback transaction. Validation is strict before enqueueing, but gameplay intent side effects are outside the debugger and later command execution is not rollback-protected.
 
+Managed and unmanaged Node components are not equivalent. A managed Node component has a registered `ECSNodeLifecycle`; removing it or destroying its entity invokes `on_destroy`, so debugger removal is not a lifecycle bypass. An unmanaged Node/reference component has no such hook: removing the component or destroying the entity only clears the ECS reference and can bypass gameplay ownership such as pool release or explicit teardown. Treat those mutations as an explicit bypass and ensure the gameplay owner releases the object separately.
+
 ## Protocol
 
 Debugger capture prefix: `pgdecs_debugger`.
