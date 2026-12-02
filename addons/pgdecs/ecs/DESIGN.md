@@ -304,7 +304,7 @@
 - Двухслойный API: `create_entity` / `create_entities` / `destroy_entities` (`Array[int]`) и `*_packed` для hot path.
 - Execute вызывает `ECSManager.create_entity_packed()` / `create_entities_packed()` / `destroy_entities_packed()`.
 - Временные ID (`< 0`) типизировано маппятся в реальные `entity_id` через `Dictionary[int, int]`.
-- Coalescing: create+destroy temp, add+remove, merge `destroy_entity` → `destroy_entities`.
+- Coalescing: create+destroy temp и merge `destroy_entity` → `destroy_entities`. ADD/REMOVE и SET не coalesce'ятся: lifecycle-visible ordering должен сохраняться.
 
 ---
 

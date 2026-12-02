@@ -26,7 +26,7 @@ func on_create(
 	if node == null:
 		push_error("ECSPackedSceneNodeLifecycle: scene did not instantiate a Node")
 		return null
-	var parent: Node = resolve_root_node(ctx)
+	var parent: Node = resolve_attachment_parent(ctx)
 	if parent != null and node.get_parent() == null:
 		parent.add_child(node)
 	return node
@@ -43,7 +43,7 @@ func on_destroy(
 		_:
 			value.queue_free()
 
-func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+func resolve_attachment_parent(ctx: ECSNodeLifecycleContext) -> Node:
 	if ctx.world == null:
 		return null
 	if not root_path.is_empty():

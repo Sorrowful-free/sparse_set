@@ -382,7 +382,7 @@ world.get_system_scheduler().set_group_hz(&"network", 10.0)
 
 ## Command buffer
 
-Отложенные структурные изменения до конца кадра. Coalescing: cancel create+destroy, add+remove, merge destroys.
+Отложенные структурные изменения до конца кадра. Coalescing ограничен безопасными случаями: cancel create+destroy для temp entity и merge destroys. ADD/REMOVE и SET выполняются в исходном порядке, потому что lifecycle hooks могут наблюдать membership и component data.
 
 ```gdscript
 var buf := get_command_buffer()

@@ -73,7 +73,7 @@ func test_set_on_temp_skipped_after_create_destroy_coalesce() -> void:
 	assert_eq(q.get_entity_ids().size(), 0)
 
 
-func test_coalesce_set_component_last_wins() -> void:
+func test_set_component_last_write_wins_in_order() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
 	var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
@@ -118,7 +118,7 @@ func test_coalesce_create_then_destroy_temp() -> void:
 	assert_eq(q.get_entity_ids().size(), 0)
 
 
-func test_coalesce_add_remove_same_component() -> void:
+func test_add_remove_same_component_executes_in_order() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	const HEALTH_ID: int = 2
 	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
@@ -145,7 +145,7 @@ func test_coalesce_skip_ops_after_destroy() -> void:
 	assert_false(ecs.is_alive(real_id))
 
 
-func test_coalesce_heavy_frame() -> void:
+func test_mixed_structural_heavy_frame() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	const HEALTH_ID: int = 2
 	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)

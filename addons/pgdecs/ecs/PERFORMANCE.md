@@ -27,7 +27,7 @@ PGDECS оптимизирует **layout данных и итерацию** в G
 | Handles | Generational id — безопасный реюз без stale access через `has_component` |
 | Destroy | Archetype batch remove по chunk; component `remove_entities_batch` |
 | Component batch | Hybrid bucketing: sparse при плотном chunk range, compact при разреженных index |
-| Command buffer | Coalescing перед `execute()`: cancel create+destroy, add+remove, merge destroys |
+| Command buffer | Безопасный coalescing перед `execute()`: cancel create+destroy temp и merge destroys; ADD/REMOVE/SET сохраняют исходный порядок |
 | Change detection | Монотонные версии на archetype/component chunk; opt-in `change_detection` в системах |
 | BitMask | Bounds-guard, стабильный hash без временных `slice` в `bit_hash()` |
 | Transitions | Кэш `(old_archetype_hash, component_id)` для add/remove |
@@ -108,7 +108,7 @@ Median perf (5 runs, iterations=25000): legacy **3.38 s**, FAST **0.29 s** — �
 2. **Dense iteration** — `chunk.get_entity_count()` + fast-path или `get_dense_entities()` + slot API.
 3. **Slot API** — `get_value_at_slot` / `set_value_at_slot` в component chunk (без lookup handle внутри get).
 4. **`precache_archetype_packed()`** — до массового spawn с известным набором компонентов.
-5. **Батчи** — `create_entities_packed()`, `destroy_entities()`, command buffer с coalescing.
+5. **Батчи** — `create_entities_packed()`, `destroy_entities()`, command buffer с безопасным coalescing (без перестановки lifecycle-visible команд).
 6. **Не вызывать** `get_entity_ids()` каждый кадр, если достаточно chunk-system с dense loop.
 7. **Change detection** — `system.change_detection = true` для skip-clean неизменённых чанков (steady-state системы).
 
@@ -235,7 +235,7 @@ query.for_each_chunk(func(chunk: ECSQueryChunk) -> void:
 
 ### Coalescing frame
 
-При `iterations=25000`: 1000 циклов × 5 команд (create+destroy temp, add+remove, destroy survivor). После coalesce — фактически batch destroy. Для оценки command buffer coalescing, не чистого create-path.
+При `iterations=25000`: 1000 циклов × 5 команд (create+destroy temp, add+remove, destroy survivor). Create+destroy temp и merge destroys по-прежнему coalesce'ятся, но add/remove pairs выполняются в исходном порядке, потому что lifecycle hooks могут наблюдать промежуточные membership states. Поэтому сценарий измеряет mixed exact-order flush, а не сводится к одному batch destroy.
 
 ### Запуск
 

@@ -54,6 +54,28 @@ class RecordingLifecycle extends ECSNodeLifecycle:
 				node.free()
 		created_nodes.clear()
 
+class MutatingDestroyLifecycle extends RecordingLifecycle:
+	var entities_to_corrupt: PackedInt64Array = PackedInt64Array()
+	var corrupt_component_id: int = 0
+	var corrupt_value: Node = null
+	var did_corrupt: bool = false
+
+	func on_destroy(
+		ctx: ECSNodeLifecycleContext,
+		value: Node
+	) -> void:
+		super.on_destroy(ctx, value)
+		if did_corrupt:
+			return
+		did_corrupt = true
+		var component: ECSComponentBaseArray = ctx.ecs.get_component_array(corrupt_component_id)
+		if component == null or not component.has_method("set_component"):
+			return
+		for target_entity_id in entities_to_corrupt:
+			if target_entity_id == ctx.entity_id:
+				continue
+			component.call("set_component", target_entity_id, corrupt_value)
+
 class ReentrantLifecycle extends RecordingLifecycle:
 	var component_to_add: int = 0
 
@@ -68,6 +90,7 @@ class SceneSelectingLifecycle extends ECSNodeLifecycle:
 	var scene_id_component: int = 0
 	var scenes: Dictionary = {}
 	var create_count: int = 0
+	var observed_scene_ids: Array[int] = []
 
 	func on_create(
 		ctx: ECSNodeLifecycleContext,
@@ -79,6 +102,7 @@ class SceneSelectingLifecycle extends ECSNodeLifecycle:
 		var scene_id_value: Variant = ctx.ecs.get_component_value(
 			ctx.entity_id, scene_id_component
 		)
+		observed_scene_ids.append(int(scene_id_value))
 		var scene: PackedScene = scenes.get(int(scene_id_value), null)
 		if scene == null:
 			push_error("SceneSelectingLifecycle: missing scene")
@@ -321,6 +345,96 @@ func test_command_buffer_cancelled_temp_create_does_not_invoke_hooks() -> void:
 	assert_eq(lifecycle.create_count, 0)
 	assert_eq(lifecycle.destroy_count, 0)
 	lifecycle.dispose()
+
+func test_command_buffer_remove_add_replaces_preexisting_managed_node() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	_register_position(ecs)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	var entity_id: int = ecs.create_entity([POSITION_ID, ROOT_ID])
+	var old_node: Node = _node_value(ecs, entity_id, ROOT_ID)
+	var replacement: Node2D = Node2D.new()
+	var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
+
+	buf.remove_component(entity_id, ROOT_ID)
+	buf.add_component(entity_id, ROOT_ID, replacement)
+	buf.execute()
+
+	assert_eq(lifecycle.destroy_count, 1)
+	assert_eq(lifecycle.destroyed_values[0], old_node)
+	assert_false(is_instance_valid(old_node))
+	assert_eq(lifecycle.create_count, 2)
+	assert_eq(lifecycle.initial_values[1], replacement)
+	assert_eq(_node_value(ecs, entity_id, ROOT_ID), replacement)
+	ecs.destroy_entity(entity_id)
+	lifecycle.dispose()
+
+func test_command_buffer_remove_add_on_absent_component_only_adds() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	_register_position(ecs)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	var entity_id: int = ecs.create_entity([POSITION_ID])
+	var supplied: Node2D = Node2D.new()
+	var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
+
+	buf.remove_component(entity_id, ROOT_ID)
+	buf.add_component(entity_id, ROOT_ID, supplied)
+	buf.execute()
+
+	assert_eq(lifecycle.create_count, 1)
+	assert_eq(lifecycle.destroy_count, 0)
+	assert_true(ecs.has_component(entity_id, ROOT_ID))
+	assert_eq(_node_value(ecs, entity_id, ROOT_ID), supplied)
+	ecs.destroy_entity(entity_id)
+	lifecycle.dispose()
+
+func test_batch_destroy_captures_values_before_hooks_across_archetypes() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: MutatingDestroyLifecycle = MutatingDestroyLifecycle.new()
+	lifecycle.free_on_destroy = false
+	_register_position(ecs)
+	ecs.register_component(HEALTH_ID, ECSComponent.Type.PACKED_INT32)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	var first_entity: int = ecs.create_entity([POSITION_ID, ROOT_ID])
+	var second_entity: int = ecs.create_entity([HEALTH_ID, ROOT_ID])
+	var first_node: Node = _node_value(ecs, first_entity, ROOT_ID)
+	var second_node: Node = _node_value(ecs, second_entity, ROOT_ID)
+	var corrupt_node: Node2D = Node2D.new()
+	lifecycle.entities_to_corrupt = PackedInt64Array([first_entity, second_entity])
+	lifecycle.corrupt_component_id = ROOT_ID
+	lifecycle.corrupt_value = corrupt_node
+
+	ecs.destroy_entities_packed(PackedInt64Array([first_entity, second_entity]))
+
+	assert_eq(lifecycle.destroy_count, 2)
+	assert_true(lifecycle.destroyed_values.has(first_node))
+	assert_true(lifecycle.destroyed_values.has(second_node))
+	assert_false(lifecycle.destroyed_values.has(corrupt_node))
+	assert_false(ecs.is_alive(first_entity))
+	assert_false(ecs.is_alive(second_entity))
+	if is_instance_valid(first_node):
+		first_node.free()
+	if is_instance_valid(second_node):
+		second_node.free()
+	corrupt_node.free()
+	lifecycle.dispose()
+
+func test_unmanaged_zero_lifecycle_batch_destroy_still_works() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	_register_position(ecs)
+	ecs.register_component(HEALTH_ID, ECSComponent.Type.PACKED_INT32)
+	var position_ids: PackedInt64Array = ecs.create_entities_packed(
+		2, PackedInt64Array([POSITION_ID])
+	)
+	var health_id_entity: int = ecs.create_entity([HEALTH_ID])
+	var destroy_ids: PackedInt64Array = position_ids.duplicate()
+	destroy_ids.append(health_id_entity)
+
+	ecs.destroy_entities_packed(destroy_ids)
+
+	for entity_id in destroy_ids:
+		assert_false(ecs.is_alive(entity_id))
 
 func test_reset_invokes_destroy_hooks_once_with_reset_reason() -> void:
 	var ecs: ECSManager = ECSManager.new()
@@ -610,6 +724,31 @@ func test_data_first_late_add_selects_dynamic_scene_per_entity() -> void:
 
 	assert_eq(lifecycle.create_count, 1)
 	assert_eq(_node_value(ecs, entity_id, ROOT_ID).name, "ElfVisual")
+	ecs.destroy_entity(entity_id)
+
+func test_data_first_ordering_preserves_set_value_at_lifecycle_boundary() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	ecs.register_component(SCENE_ID, ECSComponent.Type.INT)
+	var lifecycle: SceneSelectingLifecycle = SceneSelectingLifecycle.new()
+	lifecycle.scene_id_component = SCENE_ID
+	lifecycle.scenes = {
+		1: _make_named_scene("OrcVisual"),
+		2: _make_named_scene("ElfVisual"),
+	}
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
+
+	var temp_id: int = buf.create_entity([SCENE_ID])
+	buf.set_component(temp_id, SCENE_ID, 1)
+	buf.add_component(temp_id, ROOT_ID)
+	buf.set_component(temp_id, SCENE_ID, 2)
+	buf.execute()
+	var entity_id: int = ECSQueryBuilder.new().with_component(ROOT_ID).build(ecs).get_entity_ids()[0]
+
+	assert_eq(lifecycle.create_count, 1)
+	assert_eq(lifecycle.observed_scene_ids, [1])
+	assert_eq(_node_value(ecs, entity_id, ROOT_ID).name, "OrcVisual")
+	assert_eq(ecs.get_component_value(entity_id, SCENE_ID), 2)
 	ecs.destroy_entity(entity_id)
 
 func test_timer_storage_accepts_correct_node_subclass() -> void:

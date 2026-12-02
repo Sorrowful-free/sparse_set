@@ -145,7 +145,7 @@ func on_create(
     if node == null:
         push_error("ECSPackedSceneNodeLifecycle: scene did not instantiate a Node")
         return null
-    var parent: Node = resolve_root_node(ctx)
+    var parent: Node = resolve_attachment_parent(ctx)
     if parent != null and node.get_parent() == null:
         parent.add_child(node)
     return node
@@ -162,7 +162,7 @@ func on_destroy(
         _:
             value.queue_free()
 
-func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+func resolve_attachment_parent(ctx: ECSNodeLifecycleContext) -> Node:
     if ctx.world == null:
         return null
     if not root_path.is_empty():
@@ -229,7 +229,7 @@ func on_create(
     if initial_value != null:
         return initial_value
     var node: Node = node_pool.acquire()
-    var parent: Node = resolve_root_node(ctx)
+    var parent: Node = resolve_attachment_parent(ctx)
     if parent != null and node != null and node.get_parent() == null:
         parent.add_child(node)
     return node
@@ -366,20 +366,19 @@ Godot/PGDECS используют soft errors через `push_error`, а не e
 
 Это не ownership lifecycle: resolver не создаёт и не освобождает child Node. Он только находит borrowed reference и записывает её в component storage.
 
-### Unified `root_node` semantics
+### Root resolution semantics
 
-Для обоих подходов нужен conceptual `root_node`, но его нельзя надёжно хранить как exported `Node` в Resource: Node принадлежит конкретной сцене/world и не является переносимым configuration object. Поэтому предлагается виртуальный resolver:
+Для обоих подходов нужен conceptual root Node, но его нельзя надёжно хранить как exported `Node` в Resource: Node принадлежит конкретной сцене/world и не является переносимым configuration object. Поэтому convenience implementations используют разные точно названные virtual resolvers:
 
 ```gdscript
+# Owner/factory adapters: parent/container для attach instantiated или acquired root.
+func resolve_attachment_parent(ctx: ECSNodeLifecycleContext) -> Node
+
+# NodePath resolver: search root, внутри которого ищется child.
 func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node
 ```
 
-Semantics зависит от lifecycle type:
-
-- для `ECSPackedSceneNodeLifecycle` это **parent/container**, куда instantiate result кладётся в дереве;
-- для `ECSNodePathLifecycle` это **search root**, внутри которого ищется child по `NodePath`.
-
-Игровой handler может переопределять `resolve_root_node` полностью. Convenience implementations используют предсказуемые default strategies, но не заставляют сериализовать scene Node в Resource.
+Игровой handler может переопределять нужный resolver полностью. Convenience implementations используют предсказуемые default strategies, но не заставляют сериализовать scene Node в Resource.
 
 ### `ECSNodePathLifecycle`
 
@@ -768,7 +767,7 @@ func on_create(
     if initial_value != null:
         return initial_value
     var node: Node2D = node_pool.acquire()
-    var parent: Node = resolve_root_node(ctx)
+    var parent: Node = resolve_attachment_parent(ctx)
     if parent != null and node.get_parent() == null:
         parent.add_child(node)
     return node
@@ -780,7 +779,7 @@ func on_destroy(
     if value != null:
         node_pool.release(value)
 
-func resolve_root_node(ctx: ECSNodeLifecycleContext) -> Node:
+func resolve_attachment_parent(ctx: ECSNodeLifecycleContext) -> Node:
     if ctx.world == null:
         return null
     if not root_path.is_empty():
@@ -854,7 +853,7 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 
 1. Передавать `command.component_value` в `ECSManager.add_component` как initial value.
 2. Не выполнять отдельный overwrite после create hook.
-3. Проверить coalescing: create+remove/add+remove не должны вызывать лишние hooks для cancelled operations.
+3. Сохранять точный порядок lifecycle-visible команд: ADD/REMOVE и SET не coalesce'ятся, потому что hooks могут наблюдать membership и component data. Безопасной остаётся только отмена create+destroy для temp entity, которая никогда не становится visible outside the buffer.
 
 ### Этап 5: Node creation/resolution adapters
 
@@ -930,7 +929,7 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 - Lifecycle typing использует `Node`, а не generic `Variant`.
 - Creation behavior опционален; обычно только root Node component имеет owner/factory lifecycle.
 - Child Node components внутри root-owned hierarchy являются borrowed references. Они могут заполняться вручную игровой bind system или использовать `ECSNodePathLifecycle` как resolver, но не как owner.
-- `root_node` не сериализуется как scene Node в lifecycle Resource. Вместо этого lifecycle использует `resolve_root_node(ctx)`: для PackedScene это parent/container, для NodePath это search root.
+- Root Node не сериализуется как scene Node в lifecycle Resource. Owner/factory adapters используют `resolve_attachment_parent(ctx)` для parent/container, а `ECSNodePathLifecycle` использует `resolve_root_node(ctx)` как search root.
 - Generated component storage classes не меняются.
 - Lifecycle подключается на уровне registered component id через schema registration.
 - Полный pipeline регистрации через profile/registry strategy является обязательным нормальным путём; strategy/profile выступают composition root конкретного world template и владеют wiring pools/lifecycles.

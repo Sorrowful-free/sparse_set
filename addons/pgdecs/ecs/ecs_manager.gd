@@ -17,7 +17,7 @@ var _tags: Dictionary[int, bool] = {}
 var _world: Node = null
 var _lifecycle_hook_depth: int = 0
 var _reset_in_progress: bool = false
-var _archetype_lifecycle_cache: Dictionary[int, bool] = {}
+var _archetype_lifecycle_component_cache: Dictionary[int, PackedInt64Array] = {}
 var _destroy_lifecycle_seen: Dictionary[int, bool] = {}
 var _archetype_registry: Array[ECSArchetype] = []
 ## Компактный список без null-слотов (для query cache и GC).
@@ -40,6 +40,10 @@ var _work_bitmask: ECSBitMask = ECSBitMask.new(1)
 var _destroy_entity_scratch: PackedInt64Array = PackedInt64Array()
 var _destroy_buckets: Dictionary[int, PackedInt64Array] = {}
 var _destroy_touched_ids: Array[int] = []
+var _destroy_capture_entity_ids: PackedInt64Array = PackedInt64Array()
+var _destroy_capture_component_ids: PackedInt64Array = PackedInt64Array()
+var _destroy_capture_values: Array[Node] = []
+var _destroy_chunk_removed: Dictionary[int, bool] = {}
 
 var _debug_scratch_guard: bool = OS.is_debug_build()
 var _scratch_depth: int = 0
@@ -193,18 +197,45 @@ func _invoke_destroy_hooks_for_entity(
 	for i in range(managed_ids.size()):
 		_invoke_node_on_destroy(entity_id, managed_ids[i], captured_values[i], reason)
 
-func _archetype_id_has_node_lifecycle(archetype_id: int) -> bool:
-	if _archetype_lifecycle_cache.has(archetype_id):
-		return _archetype_lifecycle_cache[archetype_id]
-	var result: bool = false
+func _get_archetype_lifecycle_component_ids(archetype_id: int) -> PackedInt64Array:
+	if _archetype_lifecycle_component_cache.has(archetype_id):
+		return _archetype_lifecycle_component_cache[archetype_id]
+	var managed_ids: PackedInt64Array = PackedInt64Array()
 	var archetype: ECSArchetype = _get_archetype(archetype_id)
-	if archetype != null:
+	if archetype != null and not _component_node_lifecycles.is_empty():
 		for component_id in archetype._component_ids:
-			if _component_node_lifecycles.has(component_id):
-				result = true
-				break
-	_archetype_lifecycle_cache[archetype_id] = result
-	return result
+			if not is_tag(component_id) and _component_node_lifecycles.has(component_id):
+				managed_ids.append(component_id)
+	_archetype_lifecycle_component_cache[archetype_id] = managed_ids
+	return managed_ids
+
+func _archetype_id_has_node_lifecycle(archetype_id: int) -> bool:
+	if _component_node_lifecycles.is_empty():
+		return false
+	return not _get_archetype_lifecycle_component_ids(archetype_id).is_empty()
+
+func _clear_destroy_lifecycle_capture() -> void:
+	_destroy_capture_entity_ids.clear()
+	_destroy_capture_component_ids.clear()
+	_destroy_capture_values.clear()
+
+func _capture_destroy_lifecycle_values(entity_id: int, archetype_id: int) -> void:
+	var managed_ids: PackedInt64Array = _get_archetype_lifecycle_component_ids(archetype_id)
+	for component_id in managed_ids:
+		var component: ECSComponentBaseArray = _components.get(component_id, null)
+		_destroy_capture_entity_ids.append(entity_id)
+		_destroy_capture_component_ids.append(component_id)
+		_destroy_capture_values.append(_get_component_value_from_array(component, entity_id) as Node)
+
+func _invoke_captured_destroy_lifecycle_hooks() -> void:
+	var reason: ECSNodeLifecycleContext.Reason = _destroy_reason()
+	for i in range(_destroy_capture_values.size()):
+		_invoke_node_on_destroy(
+			_destroy_capture_entity_ids[i],
+			_destroy_capture_component_ids[i],
+			_destroy_capture_values[i],
+			reason
+		)
 
 func _get_archetype(archetype_id: int) -> ECSArchetype:
 	if archetype_id < 0 || archetype_id >= _archetype_registry.size():
@@ -288,6 +319,7 @@ func _evict_archetype(archetype_id: int) -> void:
 			break
 	_archetype_id_to_key.erase(archetype_id)
 	_archetype_registry[archetype_id] = null
+	_archetype_lifecycle_component_cache.erase(archetype_id)
 	_add_transition_cache.erase(archetype_id)
 	_remove_transition_cache.erase(archetype_id)
 	_purge_transition_cache_references(archetype_id)
@@ -535,6 +567,7 @@ func register_component(
 	_component_types[component_id] = component_type
 	if node_lifecycle != null:
 		_component_node_lifecycles[component_id] = node_lifecycle
+		_archetype_lifecycle_component_cache.clear()
 
 func register_tag(tag_id: int) -> void:
 	if _tags.has(tag_id):
@@ -697,7 +730,11 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		return
 	_scratch_enter("destroy_entities_packed")
 	_destroy_touched_ids.clear()
-	_destroy_lifecycle_seen.clear()
+	var lifecycle_mode: bool = not _component_node_lifecycles.is_empty()
+	if lifecycle_mode:
+		_destroy_lifecycle_seen.clear()
+		_clear_destroy_lifecycle_capture()
+		_destroy_chunk_removed.clear()
 	var scratch_count: int = 0
 	var first_archetype_id: int = -1
 	var buckets_mode: bool = false
@@ -711,10 +748,11 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		var archetype_id: int = _entities_to_archetypes[entity_index]
 		if archetype_id < 0:
 			continue
-		if _archetype_id_has_node_lifecycle(archetype_id):
+		if lifecycle_mode:
 			if _destroy_lifecycle_seen.has(entity_id):
 				continue
 			_destroy_lifecycle_seen[entity_id] = true
+			_capture_destroy_lifecycle_values(entity_id, archetype_id)
 		if !buckets_mode:
 			if first_archetype_id < 0:
 				first_archetype_id = archetype_id
@@ -731,22 +769,93 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		else:
 			_destroy_bucket_append(archetype_id, entity_id)
 	if scratch_count == 0 && _destroy_touched_ids.is_empty():
-		_destroy_lifecycle_seen.clear()
+		if lifecycle_mode:
+			_clear_destroy_lifecycle_capture()
+			_destroy_lifecycle_seen.clear()
 		_scratch_leave()
 		return
 	if !buckets_mode:
 		_destroy_entity_scratch.resize(scratch_count)
+	if lifecycle_mode:
+		_remove_destroy_membership_phase(first_archetype_id, buckets_mode)
+		# Capture is complete for the whole batch before the first hook runs. Hooks
+		# may write component values, but those writes must not alter captured values
+		# passed to later entities, including entities in other archetypes.
+		_invoke_captured_destroy_lifecycle_hooks()
+		_finish_destroy_storage_phase(first_archetype_id, buckets_mode)
+		_clear_destroy_lifecycle_capture()
+	elif !buckets_mode:
 		_destroy_archetype_batch(first_archetype_id, _destroy_entity_scratch)
+	else:
+		for archetype_id in _destroy_touched_ids:
+			var batch: PackedInt64Array = _destroy_buckets[archetype_id]
+			_destroy_archetype_batch(archetype_id, batch)
+			batch.clear()
+		_destroy_touched_ids.clear()
+	if lifecycle_mode:
+		_destroy_chunk_removed.clear()
 		_destroy_lifecycle_seen.clear()
-		_scratch_leave()
+	_scratch_leave()
+
+func _remove_destroy_membership_phase(first_archetype_id: int, buckets_mode: bool) -> void:
+	if !buckets_mode:
+		_destroy_chunk_removed[first_archetype_id] = _remove_destroy_batch_membership(
+			first_archetype_id, _destroy_entity_scratch
+		)
+		return
+	for archetype_id in _destroy_touched_ids:
+		_destroy_chunk_removed[archetype_id] = _remove_destroy_batch_membership(
+			archetype_id, _destroy_buckets[archetype_id]
+		)
+
+func _remove_destroy_batch_membership(archetype_id: int, batch: PackedInt64Array) -> bool:
+	var archetype: ECSArchetype = _get_archetype(archetype_id)
+	if archetype == null:
+		return false
+	return archetype.remove_entities_batch(batch)
+
+func _finish_destroy_storage_phase(first_archetype_id: int, buckets_mode: bool) -> void:
+	if !buckets_mode:
+		_finish_destroy_batch_storage(
+			first_archetype_id,
+			_destroy_entity_scratch,
+			_destroy_chunk_removed.get(first_archetype_id, false)
+		)
 		return
 	for archetype_id in _destroy_touched_ids:
 		var batch: PackedInt64Array = _destroy_buckets[archetype_id]
-		_destroy_archetype_batch(archetype_id, batch)
+		_finish_destroy_batch_storage(
+			archetype_id,
+			batch,
+			_destroy_chunk_removed.get(archetype_id, false)
+		)
 		batch.clear()
 	_destroy_touched_ids.clear()
-	_destroy_lifecycle_seen.clear()
-	_scratch_leave()
+
+func _finish_destroy_batch_storage(
+	archetype_id: int,
+	batch: PackedInt64Array,
+	archetype_chunk_removed: bool
+) -> void:
+	var archetype: ECSArchetype = _get_archetype(archetype_id)
+	if archetype == null:
+		for entity_id in batch:
+			for component_id in _components:
+				var component: ECSComponentBaseArray = _components[component_id]
+				component.remove_entity(entity_id)
+			_entity_ids_pool.free_entity_id(entity_id)
+			_entities_to_archetypes[_entity_index(entity_id)] = -1
+		return
+	for component_id in archetype._component_ids:
+		if is_tag(component_id):
+			continue
+		var component: ECSComponentBaseArray = _components.get(component_id, null)
+		if component != null:
+			component.remove_entities_batch(batch)
+	for entity_id in batch:
+		_entity_ids_pool.free_entity_id(entity_id)
+		_entities_to_archetypes[_entity_index(entity_id)] = -1
+	_note_archetype_gc_work(archetype_id, archetype_chunk_removed)
 
 func _destroy_bucket_append(archetype_id: int, entity_id: int) -> void:
 	if !_destroy_buckets.has(archetype_id):
@@ -771,33 +880,8 @@ func destroy_entities(entity_ids: Array[int]) -> void:
 func _destroy_archetype_batch(archetype_id: int, batch: PackedInt64Array) -> void:
 	if batch.is_empty():
 		return
-	var archetype: ECSArchetype = _get_archetype(archetype_id)
-	if archetype == null:
-		var all_component_ids: PackedInt64Array = PackedInt64Array(_components.keys())
-		for entity_id in batch:
-			if not _component_node_lifecycles.is_empty():
-				_invoke_destroy_hooks_for_entity(entity_id, all_component_ids)
-			for component_id in _components:
-				var component: ECSComponentBaseArray = _components[component_id]
-				component.remove_entity(entity_id)
-			_entity_ids_pool.free_entity_id(entity_id)
-			_entities_to_archetypes[_entity_index(entity_id)] = -1
-		return
-	var archetype_chunk_removed: bool = archetype.remove_entities_batch(batch)
-	var invoke_lifecycle_hooks: bool = _archetype_id_has_node_lifecycle(archetype_id)
-	if invoke_lifecycle_hooks:
-		for entity_id in batch:
-			_invoke_destroy_hooks_for_entity(entity_id, archetype._component_ids)
-	for component_id in archetype._component_ids:
-		if is_tag(component_id):
-			continue
-		var component: ECSComponentBaseArray = _components.get(component_id, null)
-		if component != null:
-			component.remove_entities_batch(batch)
-	for entity_id in batch:
-		_entity_ids_pool.free_entity_id(entity_id)
-		_entities_to_archetypes[_entity_index(entity_id)] = -1
-	_note_archetype_gc_work(archetype_id, archetype_chunk_removed)
+	var archetype_chunk_removed: bool = _remove_destroy_batch_membership(archetype_id, batch)
+	_finish_destroy_batch_storage(archetype_id, batch, archetype_chunk_removed)
 
 func get_entity_archetype(entity_id: int) -> ECSArchetype:
 	if !is_alive(entity_id):
@@ -858,8 +942,10 @@ func reset() -> void:
 	_remove_transition_cache.clear()
 	_entities_to_archetypes = PackedInt64Array()
 	_entity_ids_pool = ECSEntityIdsPool.new()
-	_archetype_lifecycle_cache.clear()
+	_archetype_lifecycle_component_cache.clear()
 	_destroy_lifecycle_seen.clear()
+	_clear_destroy_lifecycle_capture()
+	_destroy_chunk_removed.clear()
 	_pending_archetype_gc = false
 	_gc_empty_archetype_candidates.clear()
 	_gc_component_chunks_dirty = false

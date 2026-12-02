@@ -19,6 +19,8 @@ func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 
 После регистрации `destroy_entity`, batch destroy и `reset()` вызывают `on_destroy` ровно один раз. Не оставляйте ручной release на том же component id, иначе возможен double-release. Root lifecycle владеет всей hierarchy; child NodePath components являются borrowed references.
 
+Замена managed Node reference выполняется как `remove_component(C)` затем `add_component(C, node)` в этом порядке. Command buffer не coalesce'ит такую пару: первый вызов выпускает старый Node через `on_destroy`, второй создаёт/adopt'ит новый через `on_create`. SET-команды тоже не переупорядочиваются, поэтому data-first late add наблюдает данные именно на момент добавления visual component. Если `C` является последним component/tag сущности, обычное правило no-empty-entities всё ещё действует: такой remove implicitly destroy'ит сущность, поэтому replacement требует другого удерживающего component/tag либо future explicit replacement API.
+
 `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, generic `OBJECT`, `TWEEN` и shape Resource types не получили lifecycle в этой версии. Complex async/deferred lifecycle остаётся на intent pipeline.
 
 ## 2.5 — slot-реестры удалены

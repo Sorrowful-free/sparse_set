@@ -163,16 +163,13 @@ func _get_real_entity_id(entity_id: int) -> int:
 		return _temp_id_to_real_id[entity_id]
 	return entity_id
 
-func _component_op_key(entity_id: int, component_id: int) -> String:
-	return "%d:%d" % [entity_id, component_id]
-
 func _coalesce_commands() -> Array[Command]:
 	if _commands.is_empty():
 		return []
 	var cancelled_temps: Dictionary[int, bool] = _find_cancelled_temp_entities()
 	var filtered: Array[Command] = _filter_commands(cancelled_temps)
-	filtered = _coalesce_component_ops(filtered)
-	filtered = _coalesce_set_component_ops(filtered)
+	# ADD/REMOVE and SET commands are not coalesced: lifecycle hooks can observe
+	# membership and component data, so the original command order must be preserved.
 	return _merge_destroy_entity_commands(filtered)
 
 func _find_cancelled_temp_entities() -> Dictionary[int, bool]:
@@ -253,52 +250,6 @@ func _filter_commands(cancelled_temps: Dictionary[int, bool]) -> Array[Command]:
 				if kept.is_empty():
 					continue
 				result.append(Command.new(CommandType.DESTROY_ENTITIES, PackedInt64Array(), kept))
-	return result
-
-func _coalesce_component_ops(commands: Array[Command]) -> Array[Command]:
-	var result: Array[Command] = []
-	var pending: Dictionary[String, Command] = {}
-	var removed: Dictionary[int, bool] = {}
-	for command: Command in commands:
-		if command.type != CommandType.ADD_COMPONENT && command.type != CommandType.REMOVE_COMPONENT:
-			result.append(command)
-			continue
-		var entity_id: int = command.entity_ids[0]
-		var component_id: int = command.component_ids[0]
-		var key: String = _component_op_key(entity_id, component_id)
-		if pending.has(key):
-			var prev_command: Command = pending[key]
-			var is_opposite: bool = (
-				(prev_command.type == CommandType.ADD_COMPONENT && command.type == CommandType.REMOVE_COMPONENT)
-				|| (prev_command.type == CommandType.REMOVE_COMPONENT && command.type == CommandType.ADD_COMPONENT)
-			)
-			if is_opposite:
-				removed[prev_command.get_instance_id()] = true
-				pending.erase(key)
-				continue
-		pending[key] = command
-		result.append(command)
-	var coalesced: Array[Command] = []
-	for command: Command in result:
-		if !removed.has(command.get_instance_id()):
-			coalesced.append(command)
-	return coalesced
-
-func _coalesce_set_component_ops(commands: Array[Command]) -> Array[Command]:
-	var result: Array[Command] = []
-	var last_set_index: Dictionary[String, int] = {}
-	for command: Command in commands:
-		if command.type != CommandType.SET_COMPONENT:
-			result.append(command)
-			continue
-		var entity_id: int = command.entity_ids[0]
-		var component_id: int = command.component_ids[0]
-		var key: String = _component_op_key(entity_id, component_id)
-		if last_set_index.has(key):
-			result[last_set_index[key]] = command
-		else:
-			last_set_index[key] = result.size()
-			result.append(command)
 	return result
 
 func _merge_destroy_entity_commands(commands: Array[Command]) -> Array[Command]:
