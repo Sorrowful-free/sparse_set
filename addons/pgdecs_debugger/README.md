@@ -2,7 +2,7 @@
 
 Editor debugger addon for `addons/pgdecs` ECS worlds.
 
-When the plugin is enabled it installs the `PGDECSDebuggerProbe` autoload in the running game and adds a **PGDECS** tab to the editor debugger. The tab supports several ECS worlds, schema inspection, filtered entity snapshots, entity mutation, entity create/destroy, an archetype explorer, a systems panel and opt-in execution metrics.
+When the plugin is enabled it installs the `PGDECSDebuggerProbe` autoload in the running game and adds a **PGDECS** tab to the editor debugger. The tab supports several ECS worlds, schema inspection, filtered entity snapshots, entity mutation, entity create/destroy, an archetype explorer, a systems panel and, for worlds created as `PGDECSDebugWorld`, execution profiling.
 
 ## Entity list and inspector
 
@@ -85,23 +85,34 @@ The debugger-owned mutation system is hidden from this list because it is toolin
 
 **Use as entity filter** applies a chunk system's query WITH/WITHOUT ids to the entity list. Systems without a query honestly report `N/A`.
 
-Enable/disable and tracing toggles are queued as debugger-controlled intents and are applied by the mutation system when it runs at the end of its selected ticking group. They are not written directly in the editor debugger message tick. Consequently a system earlier in the same group may run one final time before a disable intent takes effect.
+Enable/disable intents are available for every world. They are queued as debugger-controlled intents and are applied by the mutation system when it runs at the end of its selected ticking group. They are not written directly in the editor debugger message tick. Consequently a system earlier in the same group may run one final time before a disable intent takes effect.
 
-## Execution metrics
+## Debug world profiling
 
-Metrics are opt-in per system and intended only for debugging. The core implementation performs no timing or allocation work for a system whose `execution_metrics_enabled` is false, apart from boolean checks.
+Profiling is available only when the world is created as `PGDECSDebugWorld` from the start:
+
+```gdscript
+var world := PGDECSDebugWorld.new()
+```
+
+`PGDECSDebugWorld` is a ready-made `ECSWorld` subclass in `addons/pgdecs_debugger`. It overrides the core `_create_system_runner()` factory hook and creates `PGDECSDebugSystemRunner`. There is no migration or replacement of an already running production runner. Ordinary `ECSWorld` instances use the production runner, expose no profiling payload fields, and the editor hides tracing/metrics controls for them entirely.
+
+The production core systems and production `ECSSystemRunner` own no metrics state and perform no metrics branches. `PGDECSDebugSystemRunner` is a separate runner implementation in the debugger addon; it measures externally around the same `process_system` and command-buffer flush calls it performs itself.
+
+Tracing is enabled per system by default. The tracing toggle is deferred through the same frame-end mutation-intent path as enable/disable and retargets the debug runner rather than mutating systems.
 
 Metrics use a cumulative reset-on-read model. `read_system_metrics` resets every system included in that response. This assumes a single metrics consumer; running multiple independent profiler consumers will make them reset each other's data.
 
 Returned timing fields are cumulative microseconds since the last reset:
 
+- `invocations`;
 - `process_system_time_usec`;
 - `command_buffer_flush_time_usec`;
-- `total_time_usec`, exactly the sum of the two fields above.
+- `total_time_usec`, exactly the sum of process and flush time.
 
-For chunk systems the metrics include actual processed entity/chunk counts, main/thread-pool lane counters, last lane and worker task counts. Counts represent chunks passed to `process_chunk` after query matching and change detection.
+`matched_entities` is the number of entities that currently match the system's public query at snapshot serialization time. It is not the number of entities actually processed, and change detection or worker execution does not alter its meaning. It is computed only when a snapshot is serialized. For `ECSSystemChunkBase` the public `get_query()` API is used; a non-chunk system can additionally expose a compatible zero-argument public `get_query()`. If no public query exists, `matched_entities` is `null` and `matched_entities_available` is false.
 
-For non-chunk systems `entities_processed` and `chunks_processed` are `null`, not fake zeroes. If a non-chunk system exposes a compatible `get_query()` method, the probe adds best-effort `query_entity_count`/`matched_entity_count` as a separate current-match metric. If no query is available these fields are `null`/`N/A` in UI.
+The profiler intentionally does not report `entities_processed`, chunk counts, worker-lane counters or worker task counts. External measurement cannot know those values honestly for every system, so they are omitted rather than faked.
 
 ## Mutation execution architecture
 
@@ -189,11 +200,11 @@ Every entry needs `component_id`. `has_value` distinguishes an explicit initial 
 ```gdscript
 {"op": "list_systems", "world_id": 456789}
 {"op": "set_system_enabled", "world_id": 456789, "system_instance_id": 111, "enabled": false}
-{"op": "set_system_tracing", "world_id": 456789, "system_instance_id": 111, "execution_metrics_enabled": true}
+{"op": "set_system_tracing", "world_id": 456789, "system_instance_id": 111, "tracing_enabled": true}
 {"op": "read_system_metrics", "world_id": 456789, "system_instance_id": 111}
 ```
 
-`system_instance_id` may be omitted from `read_system_metrics` to read and reset all visible gameplay systems.
+`system_instance_id` may be omitted from `read_system_metrics` to read and reset all visible gameplay systems. Both metrics operations reject ordinary production `ECSWorld` instances; use `PGDECSDebugWorld` for profiling runs.
 
 ## Out of scope
 

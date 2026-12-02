@@ -8,6 +8,8 @@ func test_debugger_scripts_parse_and_load() -> void:
 		"res://addons/pgdecs_debugger/core/pgdecs_debugger_schema.gd",
 		"res://addons/pgdecs_debugger/core/pgdecs_debugger_protocol.gd",
 		"res://addons/pgdecs_debugger/core/pgdecs_debugger_values.gd",
+		"res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd",
+		"res://addons/pgdecs_debugger/runtime/pgdecs_debug_world.gd",
 		"res://addons/pgdecs_debugger/runtime/pgdecs_debugger_mutation_system.gd",
 		"res://addons/pgdecs_debugger/runtime/pgdecs_debugger_probe.gd",
 		"res://addons/pgdecs_debugger/editor/pgdecs_editor_debugger.gd",

@@ -7,6 +7,8 @@ const MutationSystem = preload(
 const MockRegistry = preload(
 	"res://addons/pgdecs/ecs/tests/support/ecs_test_mock_component_registry_strategy.gd"
 )
+const DebugWorldScript = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_world.gd")
+const DebugSystemRunner = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd")
 
 const POSITION_ID: int = 1
 const HEALTH_ID: int = 2
@@ -95,6 +97,25 @@ func _make_custom_world(
 	lifecycles: Dictionary = {},
 	system_groups: Array[ECSSystemGroupConfig] = []
 ) -> ECSWorld:
+	return _make_custom_world_impl(components, tags, lifecycles, system_groups, false)
+
+
+func _make_custom_debug_world(
+	components: Dictionary,
+	tags: Array = [],
+	lifecycles: Dictionary = {},
+	system_groups: Array[ECSSystemGroupConfig] = []
+) -> ECSWorld:
+	return _make_custom_world_impl(components, tags, lifecycles, system_groups, true)
+
+
+func _make_custom_world_impl(
+	components: Dictionary,
+	tags: Array,
+	lifecycles: Dictionary,
+	system_groups: Array[ECSSystemGroupConfig],
+	debug_world: bool
+) -> ECSWorld:
 	var registry: ECSTestMockComponentRegistryStrategy = MockRegistry.new()
 	for component_id_variant in components.keys():
 		registry.components_to_register[int(component_id_variant)] = components[component_id_variant]
@@ -105,7 +126,11 @@ func _make_custom_world(
 	var profile := ECSWorldProfile.new()
 	profile.component_registry_strategy = registry
 	profile.system_groups = system_groups
-	var world := ECSWorld.new()
+	var world: ECSWorld
+	if debug_world:
+		world = DebugWorldScript.new()
+	else:
+		world = ECSWorld.new()
 	world.profile = profile
 	add_child_autofree(world)
 	return world
@@ -864,11 +889,14 @@ func test_destroy_entity_runs_managed_on_destroy_without_unmanaged_bypass_warnin
 
 
 func test_system_enabled_and_tracing_intents_apply_at_frame_end() -> void:
-	var world: ECSWorld = _make_custom_world({
+	var world: ECSWorld = _make_custom_debug_world({
 		POSITION_ID: ECSComponent.Type.PACKED_VECTOR2,
 	}, [TAG_ID])
 	var count_system: QueryBackedCountSystem = QueryBackedCountSystem.new(world.get_ecs_manager())
 	world.get_system_runner().add_system(count_system, ECSSystemRunGroups.FRAME)
+	var debug_runner = world.get_system_runner() as DebugSystemRunner
+	assert_not_null(debug_runner)
+	assert_true(debug_runner.is_system_tracing_enabled(count_system), "debug runner traces systems by default")
 	var mutation_system = _make_system(world)
 	var intent_results: Array = []
 	mutation_system.system_intent_completed.connect(func(result: Dictionary) -> void:
@@ -881,22 +909,33 @@ func test_system_enabled_and_tracing_intents_apply_at_frame_end() -> void:
 	_tick(world)
 	assert_false(count_system.enabled)
 	assert_eq(
-			count_system.update_count,
-			1,
-			"the earlier system still ran before frame-end intent application"
-		)
+		count_system.update_count,
+		1,
+		"the earlier system still ran before frame-end intent application"
+	)
 	assert_eq(intent_results.size(), 1)
 	_tick(world)
 	assert_eq(count_system.update_count, 1)
+
 	assert_true(bool(mutation_system.submit_system_intent(
-		count_system, 61, true, true, "set_system_tracing"
+		count_system, 61, true, false, "set_system_tracing"
 	).get("ok", false)))
 	_tick(world)
 	assert_true(count_system.enabled)
-	assert_true(count_system.execution_metrics_enabled)
+	assert_false(debug_runner.is_system_tracing_enabled(count_system))
 	_tick(world)
-	var metrics: Dictionary = count_system.get_execution_metrics(true)
-	assert_eq(int(metrics.get("invocations", 0)), 1)
+	assert_eq(count_system.update_count, 2)
+	var untraced_rows: Array = debug_runner.consume_metrics_snapshot(count_system.get_instance_id())
+	assert_eq(int((untraced_rows[0] as Dictionary).get("invocations", -1)), 0)
+
+	assert_true(bool(mutation_system.submit_system_intent(
+		count_system, 62, null, true, "set_system_tracing"
+	).get("ok", false)))
+	_tick(world)
+	assert_true(debug_runner.is_system_tracing_enabled(count_system))
+	_tick(world)
+	var traced_rows: Array = debug_runner.consume_metrics_snapshot(count_system.get_instance_id())
+	assert_eq(int((traced_rows[0] as Dictionary).get("invocations", -1)), 1)
 
 
 func test_system_intent_fails_if_system_is_removed_before_deferred_application() -> void:
@@ -970,11 +1009,14 @@ func test_systems_listing_exposes_queries_manual_state_and_hides_debugger_mutati
 		"world_id": world.get_instance_id(),
 	})
 	assert_true(bool(result.get("ok", false)), str(result.get("error", "")))
-	var systems: Array = (result.get("payload", {}) as Dictionary).get("systems", [])
+	var payload: Dictionary = result.get("payload", {})
+	assert_false(bool(payload.get("profiling_available", true)))
+	var systems: Array = payload.get("systems", [])
 	assert_eq(systems.size(), 2)
 	for system_variant in systems:
 		var info: Dictionary = system_variant
 		assert_false(str(info.get("name", "")).contains("Mutation"))
+		assert_false(info.has("tracing_enabled"), "production worlds do not expose profiling controls")
 	var chunk_info: Dictionary = {}
 	var manual_info: Dictionary = {}
 	for system_variant in systems:
@@ -990,14 +1032,13 @@ func test_systems_listing_exposes_queries_manual_state_and_hides_debugger_mutati
 	assert_true(bool(manual_info.get("manual_only", false)))
 
 
-func test_metrics_endpoint_reset_on_read_and_reports_nonchunk_query_count() -> void:
-	var world: ECSWorld = _make_custom_world({
+func test_metrics_endpoint_reset_on_read_and_reports_current_query_matches() -> void:
+	var world: ECSWorld = _make_custom_debug_world({
 		POSITION_ID: ECSComponent.Type.PACKED_VECTOR2,
 	}, [TAG_ID])
 	var manager: ECSManager = world.get_ecs_manager()
 	manager.create_entity([POSITION_ID])
 	var count_system: QueryBackedCountSystem = QueryBackedCountSystem.new(manager)
-	count_system.execution_metrics_enabled = true
 	world.get_system_runner().add_system(count_system, ECSSystemRunGroups.FRAME)
 	_tick(world)
 	var probe = add_child_autofree(
@@ -1012,11 +1053,40 @@ func test_metrics_endpoint_reset_on_read_and_reports_nonchunk_query_count() -> v
 	assert_eq(rows.size(), 1)
 	var metrics: Dictionary = rows[0]
 	assert_eq(int(metrics.get("invocations", 0)), 1)
-	assert_null(metrics.get("entities_processed"))
-	assert_eq(int(metrics.get("query_entity_count", -1)), 1)
+	assert_false(metrics.has("entities_processed"), "processed counts are intentionally not faked")
+	assert_false(metrics.has("chunks_processed"), "chunk counts are intentionally not faked")
+	assert_true(bool(metrics.get("matched_entities_available", false)))
+	assert_eq(int(metrics.get("matched_entities", -1)), 1)
+	assert_eq(
+		int(metrics.get("total_time_usec", -1)),
+		int(metrics.get("process_system_time_usec", 0)) + int(metrics.get("command_buffer_flush_time_usec", 0))
+	)
 	var second: Dictionary = probe.handle_read_system_metrics_request({
 		"world_id": world.get_instance_id(),
 		"system_instance_id": count_system.get_instance_id(),
 	})
 	var second_rows: Array = (second.get("payload", {}) as Dictionary).get("systems", [])
 	assert_eq(int((second_rows[0] as Dictionary).get("invocations", -1)), 0)
+
+
+func test_metrics_and_tracing_requests_are_rejected_for_production_worlds() -> void:
+	var world: ECSWorld = _make_custom_world({
+		POSITION_ID: ECSComponent.Type.PACKED_VECTOR2,
+	}, [TAG_ID])
+	var count_system: QueryBackedCountSystem = QueryBackedCountSystem.new(world.get_ecs_manager())
+	world.get_system_runner().add_system(count_system, ECSSystemRunGroups.FRAME)
+	var probe = add_child_autofree(
+		load("res://addons/pgdecs_debugger/runtime/pgdecs_debugger_probe.gd").new()
+	)
+	var metrics_result: Dictionary = probe.handle_read_system_metrics_request({
+		"world_id": world.get_instance_id(),
+	})
+	assert_false(bool(metrics_result.get("ok", true)))
+	assert_true(str(metrics_result.get("error", "")).contains("PGDECSDebugWorld"))
+	var tracing_result: Dictionary = probe.handle_set_system_tracing_request({
+		"world_id": world.get_instance_id(),
+		"system_instance_id": count_system.get_instance_id(),
+		"tracing_enabled": false,
+	})
+	assert_false(bool(tracing_result.get("ok", true)))
+	assert_true(str(tracing_result.get("error", "")).contains("PGDECSDebugWorld"))

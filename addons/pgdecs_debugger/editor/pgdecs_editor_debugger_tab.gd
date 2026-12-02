@@ -646,6 +646,9 @@ func _select_world_by_index(index: int) -> void:
 	_system_rows.clear()
 	_system_group_rows.clear()
 	_system_metrics_by_id.clear()
+	if _toggle_system_tracing_button != null:
+		_toggle_system_tracing_button.visible = false
+		_read_system_metrics_button.visible = false
 	_archetype_tree.clear()
 	_systems_tree.clear()
 	_clear_value_editor()
@@ -1955,7 +1958,8 @@ func _update_system_buttons() -> void:
 	var has_system: bool = not row.is_empty()
 	_use_system_filter_button.disabled = not has_system or not bool(row.get("query_available", false))
 	_toggle_system_enabled_button.disabled = not has_system
-	_toggle_system_tracing_button.disabled = not has_system
+	_toggle_system_tracing_button.disabled = not has_system or not _active_world_profiling_available
+	_read_system_metrics_button.disabled = not _active_world_profiling_available
 
 
 func _on_use_system_filter_pressed() -> void:
@@ -1987,7 +1991,7 @@ func _on_toggle_system_tracing_pressed() -> void:
 	_send_request("set_system_tracing", {
 		"world_id": _active_world_id,
 		"system_instance_id": int(row.get("system_instance_id", 0)),
-		"execution_metrics_enabled": not bool(row.get("execution_metrics_enabled", false)),
+		"tracing_enabled": not bool(row.get("tracing_enabled", true)),
 	})
 	_set_status("System tracing intent queued for frame-end application")
 
