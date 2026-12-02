@@ -287,7 +287,10 @@ func test_remove_component_invokes_destroy_exactly_once() -> void:
 	ecs.remove_component(entity_id, ROOT_ID)
 
 	assert_eq(lifecycle.destroy_count, 1)
-	assert_eq(lifecycle.destroy_reasons[0], int(ECSComponentLifecycleContext.Reason.COMPONENT_REMOVE))
+	assert_eq(
+		lifecycle.destroy_reasons[0],
+		int(ECSComponentLifecycleContext.Reason.COMPONENT_REMOVE)
+	)
 	assert_eq(lifecycle.destroyed_values[0], node)
 	assert_true(ecs.is_alive(entity_id))
 	assert_false(ecs.has_component(entity_id, ROOT_ID))
@@ -888,7 +891,9 @@ func test_data_first_late_add_selects_dynamic_scene_per_entity() -> void:
 	buf.set_component(temp_id, SCENE_ID, 2)
 	buf.add_component(temp_id, ROOT_ID)
 	buf.execute()
-	var entity_id: int = ECSQueryBuilder.new().with_component(ROOT_ID).build(ecs).get_entity_ids()[0]
+	var entity_id: int = (
+		ECSQueryBuilder.new().with_component(ROOT_ID).build(ecs).get_entity_ids()[0]
+	)
 
 	assert_eq(lifecycle.create_count, 1)
 	assert_eq(_node_value(ecs, entity_id, ROOT_ID).name, "ElfVisual")
@@ -911,7 +916,9 @@ func test_data_first_ordering_preserves_set_value_at_lifecycle_boundary() -> voi
 	buf.add_component(temp_id, ROOT_ID)
 	buf.set_component(temp_id, SCENE_ID, 2)
 	buf.execute()
-	var entity_id: int = ECSQueryBuilder.new().with_component(ROOT_ID).build(ecs).get_entity_ids()[0]
+	var entity_id: int = (
+		ECSQueryBuilder.new().with_component(ROOT_ID).build(ecs).get_entity_ids()[0]
+	)
 
 	assert_eq(lifecycle.create_count, 1)
 	assert_eq(lifecycle.observed_scene_ids, [1])

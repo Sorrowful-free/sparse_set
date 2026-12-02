@@ -6,7 +6,8 @@ class _ArchetypeCacheEntry extends RefCounted:
 	var info: ECSArchetypeInfo
 	var archetype_id: int = -1
 
-## Контракт с компонентами: add_entity / remove_entity / has_entity. Размер чанка — ECSEntityIdsUtils.CHUNK_SIZE (см. ecs/DESIGN.md).
+## Контракт с компонентами: add_entity / remove_entity / has_entity.
+## Размер чанка — ECSEntityIdsUtils.CHUNK_SIZE (см. ecs/DESIGN.md).
 var _entity_ids_pool: ECSEntityIdsPool = ECSEntityIdsPool.new()
 
 var _components: Dictionary[int, ECSComponentBaseArray] = {}
@@ -52,7 +53,8 @@ var _debug_scratch_guard: bool = OS.is_debug_build()
 var _debug_lifecycle_thread_guard: bool = OS.is_debug_build()
 var _scratch_depth: int = 0
 
-## Если true — GC пустых архетипов откладывается до flush_archetype_gc() (раннер вызывает в конце run).
+## Если true — GC пустых архетипов откладывается до flush_archetype_gc()
+## (раннер вызывает в конце run).
 var auto_gc_archetypes: bool = true
 var _pending_archetype_gc: bool = false
 ## archetype_id с live_count == 0 после structural-мутации (точечный eviction вместо полного скана).
@@ -236,7 +238,7 @@ func _get_archetype_lifecycle_component_ids(archetype_id: int) -> PackedInt64Arr
 	var managed_ids: PackedInt64Array = PackedInt64Array()
 	var archetype: ECSArchetype = _get_archetype(archetype_id)
 	if archetype != null:
-		for component_id in archetype._component_ids:
+		for component_id in archetype._component_ids: # gdlint-ignore private-access
 			if not is_tag(component_id) and _component_lifecycles.has(component_id):
 				managed_ids.append(component_id)
 	_archetype_lifecycle_component_cache[archetype_id] = managed_ids
@@ -315,7 +317,8 @@ func _note_archetype_gc_work(archetype_id: int, archetype_chunk_removed: bool) -
 	if archetype_chunk_removed:
 		_gc_component_chunks_dirty = true
 
-## Сбрасывает отложенный GC: пустые архетипы и осиротевшие component chunks (только при необходимости).
+## Сбрасывает отложенный GC: пустые архетипы и осиротевшие component chunks
+## (только при необходимости).
 func flush_archetype_gc() -> void:
 	if !_pending_archetype_gc:
 		return
@@ -352,7 +355,7 @@ func _evict_orphaned_component_chunks() -> void:
 
 func _is_component_chunk_referenced(component_id: int, chunk_index: int) -> bool:
 	for archetype in _registered_archetypes:
-		if component_id not in archetype._component_ids:
+		if component_id not in archetype._component_ids: # gdlint-ignore private-access
 			continue
 		if archetype.get_archetype_chunk_by_index(chunk_index) != null:
 			return true
@@ -462,7 +465,11 @@ func _build_archetype_info(key: PackedInt64Array) -> ECSArchetypeInfo:
 		bits.bit_set(component_id, true)
 	return ECSArchetypeInfo.new(bits, key)
 
-func _append_archetype_to_registry(key: PackedInt64Array, info: ECSArchetypeInfo, cache_entry: _ArchetypeCacheEntry) -> int:
+func _append_archetype_to_registry(
+	key: PackedInt64Array,
+	info: ECSArchetypeInfo,
+	cache_entry: _ArchetypeCacheEntry
+) -> int:
 	var archetype_id: int = _archetype_registry.size()
 	var archetype: ECSArchetype = ECSArchetype.new(info.bitmask._bits, key)
 	_archetype_registry.append(archetype)
@@ -512,7 +519,7 @@ func _packed_from_array(component_ids: Array[int]) -> PackedInt64Array:
 	return PackedInt64Array(component_ids)
 
 func _build_work_component_ids_after_add(old_archetype: ECSArchetype, component_id: int) -> void:
-	var old_ids: PackedInt64Array = old_archetype._component_ids
+	var old_ids: PackedInt64Array = old_archetype._component_ids # gdlint-ignore private-access
 	var old_size: int = old_ids.size()
 	for i in range(old_size):
 		if old_ids[i] == component_id:
@@ -532,7 +539,7 @@ func _build_work_component_ids_after_add(old_archetype: ECSArchetype, component_
 	_work_component_ids[old_size] = component_id
 
 func _build_work_component_ids_after_remove(old_archetype: ECSArchetype, component_id: int) -> void:
-	var old_ids: PackedInt64Array = old_archetype._component_ids
+	var old_ids: PackedInt64Array = old_archetype._component_ids # gdlint-ignore private-access
 	var new_size: int = 0
 	for c_id in old_ids:
 		if c_id != component_id:
@@ -608,7 +615,10 @@ func register_component(
 	if _tags.has(component_id):
 		push_error("ECSManager: id %d already registered as tag" % component_id)
 		return
-	if component_lifecycle != null and not component_lifecycle.supports_storage_type(component_type):
+	if (
+		component_lifecycle != null
+		and not component_lifecycle.supports_storage_type(component_type)
+	):
 		push_error(
 			"ECSManager: lifecycle for component %d does not support storage type %d" % [
 				component_id, component_type
@@ -680,7 +690,7 @@ func create_entity_packed(component_ids: PackedInt64Array) -> int:
 	var entity_index: int = _entity_index(entity_id)
 	_ensure_entity_mapping_capacity(entity_index)
 	_entities_to_archetypes[entity_index] = archetype_id
-	for component_id in archetype._component_ids:
+	for component_id in archetype._component_ids: # gdlint-ignore private-access
 		if is_tag(component_id):
 			continue
 		var component: ECSComponentBaseArray = _components[component_id]
@@ -726,7 +736,7 @@ func create_entities_packed(count: int, component_ids: PackedInt64Array) -> Pack
 		var entity_index: int = _entity_index(entity_id)
 		_ensure_entity_mapping_capacity(entity_index)
 		_entities_to_archetypes[entity_index] = archetype_id
-	for component_id in archetype._component_ids:
+	for component_id in archetype._component_ids: # gdlint-ignore private-access
 		if is_tag(component_id):
 			continue
 		var component: ECSComponentBaseArray = _components[component_id]
@@ -764,7 +774,7 @@ func destroy_entity(entity_id: int) -> void:
 		archetype_chunk_removed = archetype.remove_entity(entity_id) >= 0
 	var component_ids_to_clear: PackedInt64Array
 	if archetype != null:
-		component_ids_to_clear = archetype._component_ids
+		component_ids_to_clear = archetype._component_ids # gdlint-ignore private-access
 	else:
 		component_ids_to_clear = PackedInt64Array(_components.keys())
 	if not _component_lifecycles.is_empty() and (
@@ -953,7 +963,7 @@ func _finish_destroy_batch_storage(
 				component.remove_entity(entity_id)
 		_free_destroyed_entity_ids(batch, deduplicate_free)
 		return
-	for component_id in archetype._component_ids:
+	for component_id in archetype._component_ids: # gdlint-ignore private-access
 		if is_tag(component_id):
 			continue
 		var component: ECSComponentBaseArray = _components.get(component_id, null)
