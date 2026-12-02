@@ -218,8 +218,8 @@ use_worker_pool = true
 parallel_settings.parallel_mode = ECSChunkParallelSettings.ParallelMode.FORCE
 
 # ПЛОХО: хранить ссылку вне ECS (свой slot/int-ключ) или забыть release перед destroy
-# Ссылка — в reference-компоненте (NODE2D/RESOURCE). Для managed Node lifecycle release
-# делает on_destroy; для unmanaged — INTENT_RELEASE + release system (или вручную).
+# Ссылка — в reference-компоненте (NODE2D/RESOURCE). Для managed component lifecycle
+# release делает destroy hook; для unmanaged — INTENT_RELEASE + release system (или вручную).
 # Slot-реестры (*_SLOT, ECSNodeRegistry) удалены.
 ```
 

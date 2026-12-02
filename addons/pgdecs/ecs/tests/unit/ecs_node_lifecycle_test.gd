@@ -86,6 +86,18 @@ class ReentrantLifecycle extends RecordingLifecycle:
 		ctx.ecs.add_component(ctx.entity_id, component_to_add)
 		return super.on_create(ctx, initial_value)
 
+class DestroyPathProbeManager extends ECSManager:
+	var membership_phase_calls: int = 0
+	var fast_batch_calls: int = 0
+
+	func _remove_destroy_membership_phase(first_archetype_id: int, buckets_mode: bool) -> void:
+		membership_phase_calls += 1
+		super(first_archetype_id, buckets_mode)
+
+	func _destroy_archetype_batch(archetype_id: int, batch: PackedInt64Array) -> void:
+		fast_batch_calls += 1
+		super(archetype_id, batch)
+
 class SceneSelectingLifecycle extends ECSNodeLifecycle:
 	var scene_id_component: int = 0
 	var scenes: Dictionary = {}
@@ -159,6 +171,28 @@ class LegacyLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
 		if root_lifecycle == null:
 			return {}
 		return {20: root_lifecycle}
+
+class PrecedenceLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
+	var generic_lifecycle: ECSNodeLifecycle
+	var legacy_lifecycle: ECSNodeLifecycle
+
+	func get_tags() -> Array[int]:
+		return []
+
+	func get_components() -> Dictionary[int, ECSComponent.Type]:
+		return {
+			19: ECSComponent.Type.NODE2D,
+			20: ECSComponent.Type.NODE2D,
+		}
+
+	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
+		return {20: generic_lifecycle}
+
+	func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
+		return {
+			19: legacy_lifecycle,
+			20: legacy_lifecycle,
+		}
 
 class InvalidLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
 	var invalid_lifecycle: ECSNodeLifecycle
@@ -415,6 +449,7 @@ func test_batch_destroy_captures_values_before_hooks_across_archetypes() -> void
 	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
 	var first_entity: int = ecs.create_entity([POSITION_ID, ROOT_ID])
 	var second_entity: int = ecs.create_entity([HEALTH_ID, ROOT_ID])
+	var unmanaged_entity: int = ecs.create_entity([POSITION_ID])
 	var first_node: Node = _node_value(ecs, first_entity, ROOT_ID)
 	var second_node: Node = _node_value(ecs, second_entity, ROOT_ID)
 	var corrupt_node: Node2D = Node2D.new()
@@ -422,12 +457,15 @@ func test_batch_destroy_captures_values_before_hooks_across_archetypes() -> void
 	lifecycle.corrupt_component_id = ROOT_ID
 	lifecycle.corrupt_value = corrupt_node
 
-	ecs.destroy_entities_packed(PackedInt64Array([first_entity, second_entity]))
+	ecs.destroy_entities_packed(
+		PackedInt64Array([unmanaged_entity, first_entity, second_entity])
+	)
 
 	assert_eq(lifecycle.destroy_count, 2)
 	assert_true(lifecycle.destroyed_values.has(first_node))
 	assert_true(lifecycle.destroyed_values.has(second_node))
 	assert_false(lifecycle.destroyed_values.has(corrupt_node))
+	assert_false(ecs.is_alive(unmanaged_entity))
 	assert_false(ecs.is_alive(first_entity))
 	assert_false(ecs.is_alive(second_entity))
 	if is_instance_valid(first_node):
@@ -447,11 +485,78 @@ func test_unmanaged_zero_lifecycle_batch_destroy_still_works() -> void:
 	var health_id_entity: int = ecs.create_entity([HEALTH_ID])
 	var destroy_ids: PackedInt64Array = position_ids.duplicate()
 	destroy_ids.append(health_id_entity)
+	destroy_ids.append(position_ids[0])
 
 	ecs.destroy_entities_packed(destroy_ids)
 
 	for entity_id in destroy_ids:
 		assert_false(ecs.is_alive(entity_id))
+
+func test_unmanaged_batch_with_unrelated_lifecycle_uses_fast_destroy_path() -> void:
+	var ecs: DestroyPathProbeManager = DestroyPathProbeManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	_register_position(ecs)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	var ids: PackedInt64Array = ecs.create_entities_packed(
+		3, PackedInt64Array([POSITION_ID])
+	)
+	var destroy_ids: PackedInt64Array = ids.duplicate()
+	destroy_ids.append(ids[0])
+
+	ecs.destroy_entities_packed(destroy_ids)
+
+	assert_eq(ecs.membership_phase_calls, 0)
+	assert_eq(ecs.fast_batch_calls, 1)
+	assert_eq(lifecycle.destroy_count, 0)
+	for entity_id in ids:
+		assert_false(ecs.is_alive(entity_id))
+	lifecycle.dispose()
+
+func test_mixed_batch_destroy_manages_hooks_and_destroys_unmanaged_fast() -> void:
+	var ecs: DestroyPathProbeManager = DestroyPathProbeManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	_register_position(ecs)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	var unmanaged_ids: PackedInt64Array = ecs.create_entities_packed(
+		2, PackedInt64Array([POSITION_ID])
+	)
+	var managed_ids: PackedInt64Array = ecs.create_entities_packed(
+		2, PackedInt64Array([ROOT_ID])
+	)
+	var destroy_ids := PackedInt64Array([
+		unmanaged_ids[0],
+		managed_ids[0],
+		unmanaged_ids[1],
+		managed_ids[1],
+		unmanaged_ids[0],
+		managed_ids[0],
+	])
+
+	ecs.destroy_entities_packed(destroy_ids)
+
+	assert_eq(ecs.membership_phase_calls, 1)
+	assert_eq(ecs.fast_batch_calls, 1)
+	assert_eq(lifecycle.destroy_count, 2)
+	for entity_id in unmanaged_ids:
+		assert_false(ecs.is_alive(entity_id))
+	for entity_id in managed_ids:
+		assert_false(ecs.is_alive(entity_id))
+	lifecycle.dispose()
+
+func test_reset_with_mixed_archetypes_invokes_only_managed_destroy_hooks() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	_register_position(ecs)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+	ecs.create_entities_packed(2, PackedInt64Array([POSITION_ID]))
+	ecs.create_entities_packed(2, PackedInt64Array([ROOT_ID]))
+
+	ecs.reset()
+
+	assert_eq(lifecycle.destroy_count, 2)
+	assert_eq(lifecycle.destroy_reasons[0], int(ECSComponentLifecycleContext.Reason.RESET))
+	assert_eq(lifecycle.destroy_reasons[1], int(ECSComponentLifecycleContext.Reason.RESET))
+	lifecycle.dispose()
 
 func test_reset_invokes_destroy_hooks_once_with_reset_reason() -> void:
 	var ecs: ECSManager = ECSManager.new()
@@ -528,6 +633,7 @@ func test_legacy_node_lifecycles_strategy_alias_still_wires_node_adapter() -> vo
 	var strategy: LegacyLifecycleRegistryStrategy = LegacyLifecycleRegistryStrategy.new()
 	strategy.root_lifecycle = lifecycle
 
+	assert_eq(strategy.get_component_lifecycles()[ROOT_ID], lifecycle)
 	strategy.apply_to(ecs)
 
 	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
@@ -535,6 +641,37 @@ func test_legacy_node_lifecycles_strategy_alias_still_wires_node_adapter() -> vo
 	assert_eq(lifecycle.create_count, 1)
 	ecs.destroy_entity(entity_id)
 	lifecycle.dispose()
+
+func test_node_specific_manager_aliases_forward_to_generic_lifecycle() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	_register_position(ecs)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, lifecycle)
+
+	assert_eq(ecs.get_node_lifecycle(ROOT_ID), lifecycle)
+	assert_true(ecs.has_node_lifecycle(ROOT_ID))
+	assert_null(ecs.get_node_lifecycle(POSITION_ID))
+	assert_false(ecs.has_node_lifecycle(POSITION_ID))
+	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
+	lifecycle.dispose()
+
+func test_generic_lifecycle_entries_win_and_node_fallback_fills_missing() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var strategy: PrecedenceLifecycleRegistryStrategy = (
+		PrecedenceLifecycleRegistryStrategy.new()
+	)
+	var generic_lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	var legacy_lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	strategy.generic_lifecycle = generic_lifecycle
+	strategy.legacy_lifecycle = legacy_lifecycle
+
+	strategy.apply_to(ecs)
+
+	assert_eq(ecs.get_component_lifecycle(ROOT_ID), generic_lifecycle)
+	assert_eq(ecs.get_component_lifecycle(CHILD_ID), legacy_lifecycle)
+	assert_eq(ecs.get_node_lifecycle(CHILD_ID), legacy_lifecycle)
+	generic_lifecycle.dispose()
+	legacy_lifecycle.dispose()
 
 func test_reentrant_structural_mutation_inside_hook_is_rejected() -> void:
 	var ecs: ECSManager = ECSManager.new()

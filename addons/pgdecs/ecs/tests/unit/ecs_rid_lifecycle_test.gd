@@ -301,6 +301,16 @@ func test_low_level_rejects_incompatible_storage_types() -> void:
 	assert_null(ecs.get_component_array(BODY_ID))
 	assert_push_error("does not support storage type")
 
+func test_node_specific_aliases_do_not_forward_rid_lifecycle() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	var lifecycle: PhysicsBodyLifecycle = PhysicsBodyLifecycle.new()
+	ecs.register_component(BODY_ID, ECSComponent.Type.RID, lifecycle)
+
+	assert_eq(ecs.get_component_lifecycle(BODY_ID), lifecycle)
+	assert_true(ecs.has_component_lifecycle(BODY_ID))
+	assert_null(ecs.get_node_lifecycle(BODY_ID))
+	assert_false(ecs.has_node_lifecycle(BODY_ID))
+
 func test_registry_strategy_rejects_invalid_rid_lifecycle_ids() -> void:
 	var ecs: ECSManager = ECSManager.new()
 	var strategy: RIDRegistryStrategy = RIDRegistryStrategy.new()

@@ -14,7 +14,7 @@ func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
 	}
 ```
 
-Миграция custom Node lifecycle из 2.6.4: замените тип context parameter с `ECSNodeLifecycleContext` на `ECSComponentLifecycleContext` в `on_create` / `on_destroy` и resolver methods. Стратегии, переопределяющие `get_node_lifecycles()`, продолжают работать через compatibility fallback, но новый код должен использовать `get_component_lifecycles()`. Node-specific manager lookup `get_node_lifecycle()` / `has_node_lifecycle()` удалён в пользу type-neutral `get_component_lifecycle()` / `has_component_lifecycle()`.
+Миграция custom Node lifecycle из 2.6.4: замените тип context parameter с `ECSNodeLifecycleContext` на `ECSComponentLifecycleContext` в `on_create` / `on_destroy` и resolver methods. Стратегии, переопределяющие `get_node_lifecycles()`, продолжают работать через compatibility fallback, но новый код должен использовать `get_component_lifecycles()`. Node-specific manager lookup `get_node_lifecycle()` / `has_node_lifecycle()` сохранён как compatibility forwarding; canonical API — type-neutral `get_component_lifecycle()` / `has_component_lifecycle()`. Lifecycle wiring precedence is explicit per component id: generic entries win, Node entries fill missing ids.
 
 `ECSRIDLifecycle` только validate/adapt'ит RID. Он не создаёт и не освобождает physics/navigation/server resources сам: bodies, shapes, spaces, maps, regions и agents требуют game-specific subclass с конкретной configuration и ownership policy. Семантика exactly-once, batch capture, command ordering, remove+add replacement и reset reason сохранена.
 

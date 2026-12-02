@@ -41,9 +41,5 @@ func _coerce_rid_value(
 		return RID()
 	if typeof(value) == TYPE_RID:
 		return value
-	push_error(
-		"ECSRIDLifecycle: %s value for component %d must be RID or null" % [
-			role, ctx.component_id
-		]
-	)
+	_report_invalid_lifecycle_value("ECSRIDLifecycle", ctx, role, "RID")
 	return RID()

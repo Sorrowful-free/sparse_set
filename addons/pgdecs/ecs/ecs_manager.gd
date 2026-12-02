@@ -42,10 +42,14 @@ var _destroy_buckets: Dictionary[int, PackedInt64Array] = {}
 var _destroy_touched_ids: Array[int] = []
 var _destroy_capture_entity_ids: PackedInt64Array = PackedInt64Array()
 var _destroy_capture_component_ids: PackedInt64Array = PackedInt64Array()
+## Parallel destroy capture arrays are untyped because values are heterogeneous Variants.
 var _destroy_capture_values: Array = []
 var _destroy_chunk_removed: Dictionary[int, bool] = {}
+var _destroy_batches_with_duplicates: Dictionary[int, bool] = {}
+var _destroy_free_seen: Dictionary[int, bool] = {}
 
 var _debug_scratch_guard: bool = OS.is_debug_build()
+var _debug_lifecycle_thread_guard: bool = OS.is_debug_build()
 var _scratch_depth: int = 0
 
 ## Если true — GC пустых архетипов откладывается до flush_archetype_gc() (раннер вызывает в конце run).
@@ -84,15 +88,27 @@ func get_world() -> Node:
 	return _world
 
 func _reject_structural_in_lifecycle(method_name: String) -> bool:
-	if _lifecycle_hook_depth == 0:
-		return false
-	push_error(
-		(
-			"ECSManager: structural mutation '%s' is not allowed "
-			+ "inside a component lifecycle hook"
-		) % method_name
-	)
-	return true
+	if _lifecycle_hook_depth != 0:
+		push_error(
+			(
+				"ECSManager: structural mutation '%s' is not allowed "
+				+ "inside a component lifecycle hook"
+			) % method_name
+		)
+		return true
+	if (
+		_debug_lifecycle_thread_guard
+		and not _component_lifecycles.is_empty()
+		and not Thread.is_main_thread()
+	):
+		push_error(
+			(
+				"ECSManager: structural mutation '%s' may invoke lifecycle hooks "
+				+ "and requires the main thread"
+			) % method_name
+		)
+		return true
+	return false
 
 func get_component_lifecycle(component_id: int) -> ECSComponentLifecycle:
 	return _component_lifecycles.get(component_id, null)
@@ -100,18 +116,35 @@ func get_component_lifecycle(component_id: int) -> ECSComponentLifecycle:
 func has_component_lifecycle(component_id: int) -> bool:
 	return _component_lifecycles.has(component_id)
 
+## Compatibility forwarding for the Node-specific API from 2.6.4.
+## The generic lifecycle accessors above are canonical.
+func get_node_lifecycle(component_id: int) -> ECSNodeLifecycle:
+	return get_component_lifecycle(component_id) as ECSNodeLifecycle
+
+func has_node_lifecycle(component_id: int) -> bool:
+	return get_node_lifecycle(component_id) != null
+
+func _guard_lifecycle_hook_thread(hook_name: String) -> bool:
+	if !_debug_lifecycle_thread_guard or Thread.is_main_thread():
+		return true
+	push_error("ECSManager: lifecycle %s hook requires the main thread" % hook_name)
+	return false
 
 func _make_lifecycle_context(
 	entity_id: int,
 	component_id: int,
 	reason: ECSComponentLifecycleContext.Reason
 ) -> ECSComponentLifecycleContext:
+	assert(
+		_component_types.has(component_id),
+		"ECSManager: lifecycle context for unregistered component %d" % component_id
+	)
 	var ctx: ECSComponentLifecycleContext = ECSComponentLifecycleContext.new()
 	ctx.ecs = self
 	ctx.world = _world
 	ctx.entity_id = entity_id
 	ctx.component_id = component_id
-	ctx.storage_type = _component_types.get(component_id, ECSComponent.Type.OBJECT)
+	ctx.storage_type = _component_types[component_id]
 	ctx.reason = reason
 	return ctx
 
@@ -146,6 +179,8 @@ func _invoke_lifecycle_on_create(
 	var lifecycle: ECSComponentLifecycle = _component_lifecycles.get(component_id, null)
 	if lifecycle == null:
 		return
+	if !_guard_lifecycle_hook_thread("create"):
+		return
 	var ctx: ECSComponentLifecycleContext = _make_lifecycle_context(
 		entity_id, component_id, reason
 	)
@@ -162,6 +197,8 @@ func _invoke_lifecycle_on_destroy(
 ) -> void:
 	var lifecycle: ECSComponentLifecycle = _component_lifecycles.get(component_id, null)
 	if lifecycle == null:
+		return
+	if !_guard_lifecycle_hook_thread("destroy"):
 		return
 	var ctx: ECSComponentLifecycleContext = _make_lifecycle_context(
 		entity_id, component_id, reason
@@ -215,13 +252,34 @@ func _clear_destroy_lifecycle_capture() -> void:
 	_destroy_capture_component_ids.clear()
 	_destroy_capture_values.clear()
 
-func _capture_destroy_lifecycle_values(entity_id: int, archetype_id: int) -> void:
+func _capture_destroy_batch_lifecycle_values(
+	archetype_id: int,
+	batch: PackedInt64Array
+) -> bool:
 	var managed_ids: PackedInt64Array = _get_archetype_lifecycle_component_ids(archetype_id)
-	for component_id in managed_ids:
-		var component: ECSComponentBaseArray = _components.get(component_id, null)
-		_destroy_capture_entity_ids.append(entity_id)
-		_destroy_capture_component_ids.append(component_id)
-		_destroy_capture_values.append(_get_component_value_from_array(component, entity_id))
+	if managed_ids.is_empty():
+		return false
+	for entity_id in batch:
+		if _destroy_lifecycle_seen.has(entity_id):
+			continue
+		_destroy_lifecycle_seen[entity_id] = true
+		for component_id in managed_ids:
+			var component: ECSComponentBaseArray = _components.get(component_id, null)
+			_destroy_capture_entity_ids.append(entity_id)
+			_destroy_capture_component_ids.append(component_id)
+			_destroy_capture_values.append(_get_component_value_from_array(component, entity_id))
+	return true
+
+func _capture_destroy_lifecycle_phase(first_archetype_id: int, buckets_mode: bool) -> bool:
+	if !buckets_mode:
+		return _capture_destroy_batch_lifecycle_values(
+			first_archetype_id, _destroy_entity_scratch
+		)
+	var has_lifecycle_entities: bool = false
+	for archetype_id in _destroy_touched_ids:
+		if _capture_destroy_batch_lifecycle_values(archetype_id, _destroy_buckets[archetype_id]):
+			has_lifecycle_entities = true
+	return has_lifecycle_entities
 
 func _invoke_captured_destroy_lifecycle_hooks() -> void:
 	var reason: ECSComponentLifecycleContext.Reason = _destroy_reason()
@@ -730,8 +788,9 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		return
 	_scratch_enter("destroy_entities_packed")
 	_destroy_touched_ids.clear()
-	var lifecycle_mode: bool = not _component_lifecycles.is_empty()
-	if lifecycle_mode:
+	_destroy_batches_with_duplicates.clear()
+	var lifecycles_registered: bool = not _component_lifecycles.is_empty()
+	if lifecycles_registered:
 		_destroy_lifecycle_seen.clear()
 		_clear_destroy_lifecycle_capture()
 		_destroy_chunk_removed.clear()
@@ -748,11 +807,6 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		var archetype_id: int = _entities_to_archetypes[entity_index]
 		if archetype_id < 0:
 			continue
-		if lifecycle_mode:
-			if _destroy_lifecycle_seen.has(entity_id):
-				continue
-			_destroy_lifecycle_seen[entity_id] = true
-			_capture_destroy_lifecycle_values(entity_id, archetype_id)
 		if !buckets_mode:
 			if first_archetype_id < 0:
 				first_archetype_id = archetype_id
@@ -769,41 +823,57 @@ func destroy_entities_packed(entity_ids: PackedInt64Array) -> void:
 		else:
 			_destroy_bucket_append(archetype_id, entity_id)
 	if scratch_count == 0 && _destroy_touched_ids.is_empty():
-		if lifecycle_mode:
+		if lifecycles_registered:
 			_clear_destroy_lifecycle_capture()
 			_destroy_lifecycle_seen.clear()
 		_scratch_leave()
 		return
 	if !buckets_mode:
 		_destroy_entity_scratch.resize(scratch_count)
-	if lifecycle_mode:
+	# Lifecycle capture and phasing apply only to archetypes with managed components.
+	var has_lifecycle_entities: bool = false
+	if lifecycles_registered:
+		has_lifecycle_entities = _capture_destroy_lifecycle_phase(
+			first_archetype_id, buckets_mode
+		)
+	if has_lifecycle_entities:
 		_remove_destroy_membership_phase(first_archetype_id, buckets_mode)
 		# Capture is complete for the whole batch before the first hook runs. Hooks
 		# may write component values, but those writes must not alter captured values
 		# passed to later entities, including entities in other archetypes.
 		_invoke_captured_destroy_lifecycle_hooks()
 		_finish_destroy_storage_phase(first_archetype_id, buckets_mode)
+		_destroy_unmanaged_archetype_batches(first_archetype_id, buckets_mode)
 		_clear_destroy_lifecycle_capture()
-	elif !buckets_mode:
-		_destroy_archetype_batch(first_archetype_id, _destroy_entity_scratch)
 	else:
-		for archetype_id in _destroy_touched_ids:
-			var batch: PackedInt64Array = _destroy_buckets[archetype_id]
-			_destroy_archetype_batch(archetype_id, batch)
-			batch.clear()
-		_destroy_touched_ids.clear()
-	if lifecycle_mode:
+		_destroy_grouped_batches_fast(first_archetype_id, buckets_mode)
+	if lifecycles_registered:
 		_destroy_chunk_removed.clear()
 		_destroy_lifecycle_seen.clear()
+	_destroy_batches_with_duplicates.clear()
 	_scratch_leave()
+
+func _destroy_grouped_batches_fast(first_archetype_id: int, buckets_mode: bool) -> void:
+	if !buckets_mode:
+		_destroy_archetype_batch(first_archetype_id, _destroy_entity_scratch)
+		return
+	for archetype_id in _destroy_touched_ids:
+		var batch: PackedInt64Array = _destroy_buckets[archetype_id]
+		_destroy_archetype_batch(archetype_id, batch)
+		batch.clear()
+	_destroy_touched_ids.clear()
 
 func _remove_destroy_membership_phase(first_archetype_id: int, buckets_mode: bool) -> void:
 	if !buckets_mode:
+		if !_archetype_id_has_lifecycle(first_archetype_id):
+			return
 		_destroy_chunk_removed[first_archetype_id] = _remove_destroy_batch_membership(
 			first_archetype_id, _destroy_entity_scratch
 		)
 		return
 	for archetype_id in _destroy_touched_ids:
+		if !_archetype_id_has_lifecycle(archetype_id):
+			continue
 		_destroy_chunk_removed[archetype_id] = _remove_destroy_batch_membership(
 			archetype_id, _destroy_buckets[archetype_id]
 		)
@@ -812,10 +882,16 @@ func _remove_destroy_batch_membership(archetype_id: int, batch: PackedInt64Array
 	var archetype: ECSArchetype = _get_archetype(archetype_id)
 	if archetype == null:
 		return false
-	return archetype.remove_entities_batch(batch)
+	var live_count_before: int = archetype.get_live_count()
+	var archetype_chunk_removed: bool = archetype.remove_entities_batch(batch)
+	if live_count_before - archetype.get_live_count() < batch.size():
+		_destroy_batches_with_duplicates[archetype_id] = true
+	return archetype_chunk_removed
 
 func _finish_destroy_storage_phase(first_archetype_id: int, buckets_mode: bool) -> void:
 	if !buckets_mode:
+		if !_archetype_id_has_lifecycle(first_archetype_id):
+			return
 		_finish_destroy_batch_storage(
 			first_archetype_id,
 			_destroy_entity_scratch,
@@ -823,6 +899,8 @@ func _finish_destroy_storage_phase(first_archetype_id: int, buckets_mode: bool) 
 		)
 		return
 	for archetype_id in _destroy_touched_ids:
+		if !_archetype_id_has_lifecycle(archetype_id):
+			continue
 		var batch: PackedInt64Array = _destroy_buckets[archetype_id]
 		_finish_destroy_batch_storage(
 			archetype_id,
@@ -830,21 +908,50 @@ func _finish_destroy_storage_phase(first_archetype_id: int, buckets_mode: bool) 
 			_destroy_chunk_removed.get(archetype_id, false)
 		)
 		batch.clear()
+
+func _destroy_unmanaged_archetype_batches(
+	first_archetype_id: int,
+	buckets_mode: bool
+) -> void:
+	if !buckets_mode:
+		if !_archetype_id_has_lifecycle(first_archetype_id):
+			_destroy_archetype_batch(first_archetype_id, _destroy_entity_scratch)
+		return
+	for archetype_id in _destroy_touched_ids:
+		if _archetype_id_has_lifecycle(archetype_id):
+			continue
+		var batch: PackedInt64Array = _destroy_buckets[archetype_id]
+		_destroy_archetype_batch(archetype_id, batch)
+		batch.clear()
 	_destroy_touched_ids.clear()
+
+func _free_destroyed_entity_ids(batch: PackedInt64Array, deduplicate: bool) -> void:
+	if deduplicate:
+		_destroy_free_seen.clear()
+	for entity_id in batch:
+		if deduplicate:
+			if _destroy_free_seen.has(entity_id):
+				continue
+			_destroy_free_seen[entity_id] = true
+		_entity_ids_pool.free_entity_id(entity_id)
+		_entities_to_archetypes[_entity_index(entity_id)] = -1
+	if deduplicate:
+		_destroy_free_seen.clear()
 
 func _finish_destroy_batch_storage(
 	archetype_id: int,
 	batch: PackedInt64Array,
 	archetype_chunk_removed: bool
 ) -> void:
+	var deduplicate_free: bool = _destroy_batches_with_duplicates.get(archetype_id, false)
+	_destroy_batches_with_duplicates.erase(archetype_id)
 	var archetype: ECSArchetype = _get_archetype(archetype_id)
 	if archetype == null:
 		for entity_id in batch:
 			for component_id in _components:
 				var component: ECSComponentBaseArray = _components[component_id]
 				component.remove_entity(entity_id)
-			_entity_ids_pool.free_entity_id(entity_id)
-			_entities_to_archetypes[_entity_index(entity_id)] = -1
+		_free_destroyed_entity_ids(batch, deduplicate_free)
 		return
 	for component_id in archetype._component_ids:
 		if is_tag(component_id):
@@ -852,9 +959,7 @@ func _finish_destroy_batch_storage(
 		var component: ECSComponentBaseArray = _components.get(component_id, null)
 		if component != null:
 			component.remove_entities_batch(batch)
-	for entity_id in batch:
-		_entity_ids_pool.free_entity_id(entity_id)
-		_entities_to_archetypes[_entity_index(entity_id)] = -1
+	_free_destroyed_entity_ids(batch, deduplicate_free)
 	_note_archetype_gc_work(archetype_id, archetype_chunk_removed)
 
 func _destroy_bucket_append(archetype_id: int, entity_id: int) -> void:
@@ -946,6 +1051,8 @@ func reset() -> void:
 	_destroy_lifecycle_seen.clear()
 	_clear_destroy_lifecycle_capture()
 	_destroy_chunk_removed.clear()
+	_destroy_batches_with_duplicates.clear()
+	_destroy_free_seen.clear()
 	_pending_archetype_gc = false
 	_gc_empty_archetype_candidates.clear()
 	_gc_component_chunks_dirty = false

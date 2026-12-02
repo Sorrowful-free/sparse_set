@@ -22,3 +22,17 @@ func destroy_component_value(
 	_value: Variant
 ) -> void:
 	pass
+
+## Shared formatting for typed adapters. Validation itself stays in each adapter because
+## Godot value kinds use different predicates and empty representations.
+func _report_invalid_lifecycle_value(
+	lifecycle_name: String,
+	ctx: ECSComponentLifecycleContext,
+	role: String,
+	expected_type: String
+) -> void:
+	push_error(
+		"%s: %s value for component %d must be %s or null" % [
+			lifecycle_name, role, ctx.component_id, expected_type
+		]
+	)

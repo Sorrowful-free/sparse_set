@@ -7,14 +7,14 @@
 - Generalized component lifecycle contract: `ECSComponentLifecycle` и type-neutral `ECSComponentLifecycleContext`. Core вызывает инфраструктурные entrypoints `create_component_value` / `destroy_component_value` с `Variant`, не зная о конкретном server/resource type.
 - Storage compatibility validation через `ECSComponentLifecycle.supports_storage_type(storage_type)`. Несовместимая регистрация отклоняется в `ECSManager` и `ECSComponentRegistryStrategy`.
 - Typed RID convenience base `ECSRIDLifecycle` для `ECSComponent.Type.RID`: validate/adapt RID и typed `on_create(ctx, RID) -> RID` / `on_destroy(ctx, RID)`. Создание/освобождение physics/navigation/server resources остаётся ответственностью game-specific subclasses.
-- `ECSComponentRegistryStrategy.get_component_lifecycles()` как generalized composition-root wiring. `get_node_lifecycles()` сохранён как compatibility fallback для Node-only strategies из 2.6.4.
+- `ECSComponentRegistryStrategy.get_component_lifecycles()` как generalized composition-root wiring. `get_node_lifecycles()` сохранён как compatibility fallback для Node-only strategies из 2.6.4; generic entries win per component id, Node entries fill missing ids.
 - `ECSManager.get_component_lifecycle()` / `has_component_lifecycle()` для generalized introspection.
 
 ### Changed
 
 - `ECSNodeLifecycle` теперь typed adapter над generic contract. Он по-прежнему поддерживает только Node-derived storage types и предоставляет typed `on_create(ctx, Node) -> Node` / `on_destroy(ctx, Node)`.
 - Lifecycle context type заменён на `ECSComponentLifecycleContext`; существующие custom Node lifecycles должны обновить тип параметра с `ECSNodeLifecycleContext` на `ECSComponentLifecycleContext`.
-- `ECSManager.register_component(component_id, component_type, component_lifecycle = null)` принимает generic lifecycle. Internal registry/caches и destroy capture стали type-neutral; invocation path один для всех lifecycle types. Node-specific lookup aliases удалены; используйте `get_component_lifecycle()` / `has_component_lifecycle()`.
+- `ECSManager.register_component(component_id, component_type, component_lifecycle = null)` принимает generic lifecycle. Internal registry/caches и destroy capture стали type-neutral; invocation path один для всех lifecycle types. Node-specific lookup aliases forwarding сохранены для compatibility; canonical API — `get_component_lifecycle()` / `has_component_lifecycle()`.
 - Lifecycle semantics сохранены: exactly-once on real membership transitions, atomic returned initial value, destroy capture before hooks, batch capture across archetypes, command ordering, replacement through remove+add и reset reason.
 
 ### Compatibility

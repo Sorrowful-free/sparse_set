@@ -11,6 +11,9 @@ class_name ECSComponentRegistryStrategy extends Resource
 
 ## Generalized lifecycle wiring для component ids.
 ## Strategy/profile являются composition root: создавайте adapters и их pools/dependencies здесь.
+## Canonical extension point. Entries here win over legacy Node entries for the same id.
+## The base implementation mirrors legacy Node-only wiring so older strategies keep working
+## when this generalized method is called directly.
 func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
 	var result: Dictionary[int, ECSComponentLifecycle] = {}
 	var legacy_node_lifecycles: Dictionary[int, ECSNodeLifecycle] = get_node_lifecycles()
@@ -18,10 +21,22 @@ func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
 		result[component_id] = legacy_node_lifecycles[component_id]
 	return result
 
-## Compatibility alias для Node lifecycle wiring из 2.6.4.
-## Новые стратегии переопределяют get_component_lifecycles().
+## Compatibility fallback для Node lifecycle wiring из 2.6.4.
+## These entries are used only where get_component_lifecycles() has no entry.
 func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
 	return {}
+
+func _get_effective_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
+	var result: Dictionary[int, ECSComponentLifecycle] = {}
+	var legacy_node_lifecycles: Dictionary[int, ECSNodeLifecycle] = get_node_lifecycles()
+	for component_id: int in legacy_node_lifecycles:
+		result[component_id] = legacy_node_lifecycles[component_id]
+	var component_lifecycles: Dictionary[int, ECSComponentLifecycle] = (
+		get_component_lifecycles()
+	)
+	for component_id: int in component_lifecycles:
+		result[component_id] = component_lifecycles[component_id]
+	return result
 
 func apply_to(ecs: ECSManager) -> void:
 	var tags: Array[int] = get_tags()
@@ -30,7 +45,9 @@ func apply_to(ecs: ECSManager) -> void:
 		tag_lookup[tag_id] = true
 		ecs.register_tag(tag_id)
 	var components: Dictionary[int, ECSComponent.Type] = get_components()
-	var lifecycles: Dictionary[int, ECSComponentLifecycle] = get_component_lifecycles()
+	var lifecycles: Dictionary[int, ECSComponentLifecycle] = (
+		_get_effective_component_lifecycles()
+	)
 	var invalid_component_ids: Dictionary[int, bool] = {}
 	for lifecycle_id: int in lifecycles:
 		if tag_lookup.has(lifecycle_id):

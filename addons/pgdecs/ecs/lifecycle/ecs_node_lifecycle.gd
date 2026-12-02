@@ -39,9 +39,5 @@ func _coerce_node_value(
 		return null
 	if value is Node:
 		return value as Node
-	push_error(
-		"ECSNodeLifecycle: %s value for component %d must be Node or null" % [
-			role, ctx.component_id
-		]
-	)
+	_report_invalid_lifecycle_value("ECSNodeLifecycle", ctx, role, "Node")
 	return null
