@@ -10,7 +10,9 @@ const Protocol = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_prot
 const MutationSystem = preload(
 	"res://addons/pgdecs_debugger/runtime/pgdecs_debugger_mutation_system.gd"
 )
-const DebugSystemRunner = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd")
+const DebugSystemRunner = preload(
+	"res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd"
+)
 const Values = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_values.gd")
 
 var _capture_registered: bool = false

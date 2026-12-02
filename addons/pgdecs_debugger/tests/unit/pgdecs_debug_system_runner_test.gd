@@ -1,7 +1,9 @@
 extends GutTest
 class_name PGDECSDebugSystemRunnerTest
 
-const DebugSystemRunner = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd")
+const DebugSystemRunner = preload(
+	"res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd"
+)
 const DebugWorldScript = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_world.gd")
 
 const POSITION_ID: int = 1
@@ -56,7 +58,8 @@ func test_debug_runner_measures_process_plus_flush_and_resets_on_read() -> void:
 	assert_true(metrics.has("command_buffer_flush_time_usec"))
 	assert_eq(
 		int(metrics.get("total_time_usec", -1)),
-		int(metrics.get("process_system_time_usec", 0)) + int(metrics.get("command_buffer_flush_time_usec", 0))
+		int(metrics.get("process_system_time_usec", 0))
+		+ int(metrics.get("command_buffer_flush_time_usec", 0))
 	)
 	assert_false(metrics.has("entities_processed"))
 	assert_false(metrics.has("chunks_processed"))

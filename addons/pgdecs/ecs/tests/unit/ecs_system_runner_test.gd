@@ -178,3 +178,16 @@ func test_manual_flush_mode() -> void:
 	run.flush_manual_command_buffers()
 	var created_query: ECSQuery = ECSQueryBuilder.new().with_component(POSITION_ID).build(ecs)
 	assert_eq(created_query.get_entity_ids().size(), 1)
+
+func test_production_systems_do_not_own_execution_metrics_api() -> void:
+	var ecs: ECSManager = ECSManager.new()
+	ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
+	var plain_system: UpdateCountSystem = UpdateCountSystem.new(ecs)
+	var chunk_system: ChunkCountSystem = ChunkCountSystem.new(ecs)
+	for system: ECSSystemBase in [plain_system, chunk_system]:
+		var property_names: Array[String] = []
+		for property_variant in system.get_property_list():
+			property_names.append(str((property_variant as Dictionary).get("name", "")))
+		assert_false(property_names.has("execution_metrics_enabled"))
+		assert_false(system.has_method("get_execution_metrics"))
+		assert_false(system.has_method("reset_execution_metrics"))

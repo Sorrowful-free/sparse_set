@@ -292,7 +292,6 @@ var query := ECSQueryBuilder.new()
 | `get_chunks()` | ссылки на pooled views текущего run; **не** сохранять между вызовами |
 | `get_entity_ids()` | плоский список handle; дорого на больших мирах |
 | `match(entity_id)` | точечная проверка |
-| `get_component_ids()` / `get_without_component_ids()` | read-only introspection фильтра для tooling/inspector panels; не hot path |
 
 ### ECSQueryChunk
 
@@ -363,13 +362,11 @@ runner.flush_manual_command_buffers()   # MANUAL mode
 
 По умолчанию `command_buffer_flush_mode = PER_SYSTEM`: `execute()` буфера **после каждой системы** в `run_group`. GC архетипов — в `ECSWorld._process` (конец кадра), не в раннере.
 
-### Opt-in execution metrics
+### Runner factory и внешний profiling
 
-`ECSSystemBase.execution_metrics_enabled` по умолчанию `false`. В выключенном состоянии runner выполняет только boolean checks: тайминги не измеряются и метрики не аллоцируются. Это маленький observability API для tooling/debugger, а не gameplay profiling framework.
+Production-системы и production `ECSSystemRunner` не содержат execution metrics: ни состояния, ни сериализации, ни ветвлений таймера в hot path. Это осознанная граница ядра.
 
-`system.get_execution_metrics(reset_on_read = true)` возвращает cumulative counters и по умолчанию сбрасывает их после чтения. Модель одного consumer: несколько независимых profiler'ов будут сбрасывать данные друг друга. `total_time_usec` всегда равен `process_system_time_usec + command_buffer_flush_time_usec`.
-
-Для `ECSSystemChunkBase` дополнительно собираются фактически обработанные `entities_processed`/`chunks_processed`, счётчики main/thread-pool runs и worker task count. Для обычной `ECSSystemBase` эти поля равны `null`, потому что у non-chunk системы нет гарантированного query или понятия processed entities. При необходимости tooling может отдельно показать best-effort current query match count, не подменяя им `entities_processed`.
+Единственная интеграционная точка — виртуальная фабрика `ECSWorld._create_system_runner()`. Базовый `ECSWorld` возвращает обычный `ECSSystemRunner`; tooling-субкласс мира может вернуть отдельную реализацию runner. Например, необязательный addon `pgdecs_debugger` предоставляет `PGDECSDebugWorld` с debugger-owned profiling runner. Ядро не зависит от debugger и не знает его классы.
 
 ### Группы и расписание (настройка в игре)
 
@@ -427,7 +424,7 @@ buf.execute()  # вызывается раннером автоматическ�
 @export var profile: ECSWorldProfile
 ```
 
-`ECSWorld` создаёт `ECSManager`, `ECSSystemRunner` и `ECSSystemScheduler` из `profile`. `_physics_process` — группы с hook `PHYSICS_PROCESS`; `_process` — группы `PROCESS`, затем `flush_manual_command_buffers`, `flush_archetype_gc_if_pending`. Повторный `apply_profile` игнорируется. `reset_world()` очищает менеджер, системы и сбрасывает флаг profile — для reload сцены.
+`ECSWorld` создаёт `ECSManager`, runner через `_create_system_runner()` и `ECSSystemScheduler` из `profile`. `_physics_process` — группы с hook `PHYSICS_PROCESS`; `_process` — группы `PROCESS`, затем `flush_manual_command_buffers`, `flush_archetype_gc_if_pending`. Повторный `apply_profile` игнорируется. `reset_world()` очищает менеджер, системы и сбрасывает флаг profile — для reload сцены.
 
 Внешние данные со сложным lifecycle (Node в сцене, RID, variable arrays) используют reference-компоненты (`NODE`/`NODE2D`/`RESOURCE`/…) в SoA. Простой synchronous Node ownership закрывается registered lifecycle hooks; complex asynchronous/многофазный lifecycle — intent-тегами, упорядоченными системами и Resource-сервисами. См. [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md), [INTENT_PIPELINE.md](INTENT_PIPELINE.md).
 

@@ -8,7 +8,9 @@ const MockRegistry = preload(
 	"res://addons/pgdecs/ecs/tests/support/ecs_test_mock_component_registry_strategy.gd"
 )
 const DebugWorldScript = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_world.gd")
-const DebugSystemRunner = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd")
+const DebugSystemRunner = preload(
+	"res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd"
+)
 
 const POSITION_ID: int = 1
 const HEALTH_ID: int = 2
@@ -896,7 +898,10 @@ func test_system_enabled_and_tracing_intents_apply_at_frame_end() -> void:
 	world.get_system_runner().add_system(count_system, ECSSystemRunGroups.FRAME)
 	var debug_runner = world.get_system_runner() as DebugSystemRunner
 	assert_not_null(debug_runner)
-	assert_true(debug_runner.is_system_tracing_enabled(count_system), "debug runner traces systems by default")
+	assert_true(
+		debug_runner.is_system_tracing_enabled(count_system),
+		"debug runner traces systems by default"
+	)
 	var mutation_system = _make_system(world)
 	var intent_results: Array = []
 	mutation_system.system_intent_completed.connect(func(result: Dictionary) -> void:
@@ -1059,7 +1064,8 @@ func test_metrics_endpoint_reset_on_read_and_reports_current_query_matches() -> 
 	assert_eq(int(metrics.get("matched_entities", -1)), 1)
 	assert_eq(
 		int(metrics.get("total_time_usec", -1)),
-		int(metrics.get("process_system_time_usec", 0)) + int(metrics.get("command_buffer_flush_time_usec", 0))
+		int(metrics.get("process_system_time_usec", 0))
+		+ int(metrics.get("command_buffer_flush_time_usec", 0))
 	)
 	var second: Dictionary = probe.handle_read_system_metrics_request({
 		"world_id": world.get_instance_id(),

@@ -9,7 +9,9 @@ signal batch_completed(result: Dictionary)
 signal system_intent_completed(result: Dictionary)
 
 const Values = preload("res://addons/pgdecs_debugger/core/pgdecs_debugger_values.gd")
-const DebugSystemRunner = preload("res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd")
+const DebugSystemRunner = preload(
+	"res://addons/pgdecs_debugger/runtime/pgdecs_debug_system_runner.gd"
+)
 
 const FINAL_REMOVAL_WARNING: String = (
 	"Batch removes the final component/tag; applying it implicitly destroys the entity"
