@@ -16,12 +16,12 @@ Data-oriented ECS для Godot 4.x (GDScript).
 ```gdscript
 var world := ECSDemoWorld.new()
 add_child(world)          # рекомендуется до bootstrap (visual host)
-world.bootstrap(1000)     # profile + DemoMovementStrategy + spawn
+world.bootstrap(1000)     # apply_profile(DemoWorldProfile) + spawn
 ```
 
-`bootstrap()` до `add_child` тоже работает: visual strategies без host переустанавливаются в `_enter_tree()`.
+`bootstrap()` до `add_child` тоже работает.
 
-Подробнее: [ecs/FRAMEWORK.md](ecs/FRAMEWORK.md#configuration-profile-registry-strategies).
+Подробнее: [ecs/FRAMEWORK.md](ecs/FRAMEWORK.md#configuration-profile--регистрация-кодом).
 
 ## Минимальный путь (без ECSWorld)
 
@@ -36,7 +36,7 @@ runner.add_system(MyMovementSystem.new(ecs))
 runner.run(delta)
 ```
 
-`ECSWorld` нужен, когда хотите `@export profile`, scheduler и системы через `system_strategies`. Внешние данные и сервисы — [INTENT_PIPELINE.md](ecs/INTENT_PIPELINE.md); создание игровых нод из сцен показано в примере ниже. Простой synchronous ownership Node/RID может закрываться component lifecycle hooks: [OBJECT_COMPONENTS.md](ecs/OBJECT_COMPONENTS.md#component-lifecycle-hooks).
+`ECSWorld` нужен, когда хотите `@export profile`, scheduler и системы, зарегистрированные кодом в профиле. Внешние данные и сервисы — [INTENT_PIPELINE.md](ecs/INTENT_PIPELINE.md); создание игровых нод из сцен показано в примере ниже. Простой synchronous ownership Node/RID может закрываться component lifecycle hooks: [OBJECT_COMPONENTS.md](ecs/OBJECT_COMPONENTS.md#component-lifecycle-hooks).
 
 ## API
 
@@ -78,7 +78,7 @@ buf.destroy_entities_packed(batch_ids)
 
 Для сущностей, которым нужна нода, храните `PackedScene` в компоненте типа `ECSComponent.Type.PACKED_SCENE`. Система выбирает такие сущности запросом, создаёт ноду из сцены и добавляет её в подходящий узел сцены. Это оставляет описание сцены в данных сущности, а создание и подключение ноды — в системе, без специального node-binding blueprint API.
 
-Пример: [example_instantiate_node_system.gd](ecs/examples/node_entities/example_instantiate_node_system.gd) и [реестр его компонентов](ecs/examples/schema/example_instantiate_node_component_registry.gd).
+Пример: [example_instantiate_node_system.gd](ecs/examples/node_entities/example_instantiate_node_system.gd) и [id его компонентов](ecs/examples/schema/example_instantiate_node_component_ids.gd).
 
 ## Документация
 
@@ -112,4 +112,4 @@ if (-not $godot) { $godot = "godot" }
 
 ## Demo
 
-См. [ecs/examples/demo/demo_world.gd](ecs/examples/demo/demo_world.gd) — bootstrap 1000 сущностей с `DemoMovementStrategy`.
+См. [ecs/examples/demo/demo_world.gd](ecs/examples/demo/demo_world.gd) — bootstrap 1000 сущностей; wiring в [demo_world_profile.gd](ecs/examples/demo/demo_world_profile.gd).

@@ -51,7 +51,7 @@ ECSChunkWorkerDispatch.run_chunks(...)  # только бенчмарки / ни
 ### WTP (WorkerThreadPool)
 
 ```gdscript
-# В _init системы или через ECSChunkSystemStrategy в profile:
+# В _init системы или на инстансе в register_systems профиля:
 use_worker_pool = true
 parallel_settings.chunks_per_task = 8          # AUTO: батч чанков на задачу
 parallel_settings.min_parallel_tasks = 2       # меньше задач → main thread
@@ -211,7 +211,7 @@ use_worker_pool = true
 func process_chunk(...):
 	get_command_buffer().destroy_entity(...)  # ЗАПРЕЩЕНО
 
-# WTP: parallel_settings на системе или ECSChunkSystemStrategy в profile
+# WTP: parallel_settings на системе (поле), выставляется в register_systems профиля
 # AUTO (лёгкое) — chunks_per_task=8, fallback если задач < 2
 # FORCE (тяжёлое pathfinding/физика) — parallel_mode = FORCE
 use_worker_pool = true
@@ -227,7 +227,7 @@ parallel_settings.parallel_mode = ECSChunkParallelSettings.ParallelMode.FORCE
 
 ## 6b. Entity blueprint (канон)
 
-Наследуй [`ECSEntityBlueprint`](../config/ecs_entity_blueprint.gd) в игре; component id — **те же int**, что в enum схемы (`ECSComponentRegistryStrategy`).
+Наследуй [`ECSEntityBlueprint`](../config/blueprints/ecs_entity_blueprint.gd) в игре; component id — **те же int**, что в enum схемы (ваш id-класс, регистрируемый в `register_components` профиля).
 
 **Spawn и параметры — только через command buffer** (`create` + `set_component` в одном буфере).
 
@@ -287,22 +287,23 @@ blueprint.spawn_immediate(ecs)  # удалено — только buffer
 # Profile — один раз
 world.apply_profile(profile)  # повторный вызов игнорируется
 
-# Компоненты: одна ECSComponentRegistryStrategy на profile
-profile.component_registry_strategy = MyComponentsStrategy.new()
+# Профиль — наследник ECSWorldProfile, регистрация кодом:
+func register_components(ecs: ECSManager) -> void:
+	ecs.register_component(MyIds.POSITION, ECSComponent.Type.PACKED_VECTOR2)
+	ecs.register_tag(MyIds.INTENT_BIND_NODE)
+	# lifecycle — третьим аргументом register_component
+
+func register_system_groups(world: ECSWorld) -> void:
+	world.add_system_group(&"frame", ECSSystemScheduler.ProcessHook.PROCESS)
 
 # Intent pipeline: dependencies — это Resource-СЕРВИСЫ (пул/фабрика), а не хранилища per-entity
-var deps := ExampleEcsDependencies.new()
-deps.node_pool = my_node_pool
-var bind := ExampleBindIntentStrategy.new()
-bind.dependencies = deps
-bind.run_group = &"frame"
-# Альтернатива: @export dependencies на GameEcsWorldProfile → проброс в strategies в _init()
-profile.system_strategies.append_array([
-    bind,
-    ExampleNodeSyncStrategy.new(),
-    ExampleReleaseIntentStrategy.new(),
-    ExampleDestroySweepStrategy.new(),
-])
+# @export var dependencies на GameEcsWorldProfile → конструкторный инжект:
+func register_systems(world: ECSWorld) -> void:
+	var ecs: ECSManager = world.get_ecs_manager()
+	world.add_system(ExampleBindIntentSystem.new(ecs, dependencies), &"frame")
+	world.add_system(ExampleNodeSyncSystem.new(ecs, dependencies), &"frame")
+	world.add_system(ExampleReleaseIntentSystem.new(ecs, dependencies), &"frame")
+	world.add_system(ExampleDestroySweepSystem.new(ecs), &"frame")
 
 # Spawn: blueprint через command buffer
 var buf := ECSCommandBuffer.new(world.get_ecs_manager())
@@ -361,7 +362,7 @@ Chunk-based bind/sync — в игровых системах (`ECSSystemChunkBas
 | Query chunk run API | [`ecs_query.gd`](../queries/ecs_query.gd) (`begin_chunk_run`) |
 | WTP dispatch | [`ecs_chunk_worker_dispatch.gd`](../systems/ecs_chunk_worker_dispatch.gd) |
 | Command buffer тесты | [`ecs_command_buffer_test.gd`](../tests/unit/ecs_command_buffer_test.gd) |
-| Profile / strategies | [`ecs_world_profile.gd`](../config/ecs_world_profile.gd) |
+| Profile / регистрация кодом | [`ecs_world_profile.gd`](../config/ecs_world_profile.gd) |
 | Intent pipeline (пример) | [`example_intent_world_profile.gd`](../examples/intent/example_intent_world_profile.gd), [`INTENT_PIPELINE.md`](../INTENT_PIPELINE.md) |
-| Entity blueprint | [`ecs_entity_blueprint.gd`](../config/ecs_entity_blueprint.gd), [`example_mover_blueprint.gd`](../examples/schema/example_mover_blueprint.gd) |
+| Entity blueprint | [`ecs_entity_blueprint.gd`](../config/blueprints/ecs_entity_blueprint.gd), [`example_mover_blueprint.gd`](../examples/schema/example_mover_blueprint.gd) |
 | Runner порядок | [`ecs_system_runner.gd`](../systems/ecs_system_runner.gd) |

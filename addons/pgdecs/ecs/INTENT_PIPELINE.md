@@ -4,7 +4,7 @@
 Связь с Node, RID, variable-length data и пулами — **в игровом коде** через:
 
 1. **Reference-компоненты** (`NODE2D`, `NODE`, `RESOURCE`, `REFCOUNTED`) — ссылка хранится в SoA
-2. **Resource-сервисы** (пул нод, navmesh, audio bus, сетевой маппинг) — `@export` в [`ECSSystemStrategy`](config/ecs_system_strategy.gd)
+2. **Resource-сервисы** (пул нод, navmesh, audio bus, сетевой маппинг) — `@export` на игровом профиле, конструкторный инжект в системы
 3. **Intent-теги** (marker components)
 4. **Упорядоченные системы** в `run_group`
 
@@ -16,7 +16,7 @@
 
 - Ядро **не владеет** внешними ресурсами само по себе. Для managed components оно вызывает зарегистрированный `ECSComponentLifecycle` (typed `ECSNodeLifecycle` / `ECSRIDLifecycle` или custom); unmanaged Node/`Resource`/`RefCounted` по-прежнему требуют игрового release.
 - Ссылка на объект живёт в **reference-компоненте** (`NODE2D`/`NODE`/`RESOURCE`/`REFCOUNTED`); int-slot в side-table не нужен.
-- **Сервисы** (пулы, фабрики, navmesh) — `Resource` в игре, передаются в системы через `@export` в [`ECSSystemStrategy`](config/ecs_system_strategy.gd).
+- **Сервисы** (пулы, фабрики, navmesh) — `Resource` в игре, передаются в системы через конструктор из `@export`-полей игрового профиля.
 - **Bridge-слой удалён в 2.0** — один `BRIDGE_HANDLE` на entity не покрывал визуал + звук + nav.
 - **Slot-реестры удалены** (`ECSNodeRegistry` + `*_SLOT`): при reference-компонентах это лишний слой индирекции, а признак «нет привязки» (`-1`) не выражается через query. Подробнее — [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md#почему-нет-slot-реестров).
 
@@ -46,12 +46,12 @@
 |---|---|---|
 | Модель | synchronous ownership в момент structural mutation | многофазный gameplay pipeline через tags/systems |
 | Подходит для | create/acquire Node или server RID, attach/configuration, release/free при remove/destroy/reset | async loading, deferred release, death/despawn states, shared ownership, сложный ordering/batching |
-| Где настраивается | profile + registry strategy composition root | system strategies + dependencies + ordered run_group |
+| Где настраивается | `register_components` профиля (composition root) | dependencies + упорядоченные `add_system` в `register_systems` профиля |
 | Destroy entity | ядро вызывает destroy hook exactly-once | игра должна выполнить release до destroy/sweep |
 
 Не используйте оба механизма на одном component id без сознательной интеграции: иначе release может произойти дважды. Для managed component ручной `pool.release(node)` или server free перед `destroy_entity` не нужен — это делает destroy hook зарегистрированного handler. Для unmanaged components правила этого документа остаются прежними.
 
-Полный pipeline регистрации lifecycle идёт через `ECSWorldProfile` + `ECSComponentRegistryStrategy.get_component_lifecycles()`. Низкоуровневый `ECSManager.register_component(..., lifecycle)` — для tests/bootstrap/special cases. `ECSNodeLifecycle` — typed adapter для Node-derived storage; `ECSRIDLifecycle` — typed adapter для RID, но server-specific creation/freeing остаётся в game-specific subclass.
+Полный pipeline регистрации lifecycle идёт через `ECSWorldProfile.register_components` — lifecycle adapter третьим аргументом `ecs.register_component(id, type, lifecycle)`. Низкоуровневые прямые вызовы — для tests/bootstrap/special cases. `ECSNodeLifecycle` — typed adapter для Node-derived storage; `ECSRIDLifecycle` — typed adapter для RID, но server-specific creation/freeing остаётся в game-specific subclass.
 
 ---
 
@@ -74,18 +74,19 @@ class_name GameEcsDependencies extends Resource
 @export var nav_mesh: NavigationMesh      # сервис
 ```
 
-Strategy инжектит зависимости в систему:
+Профиль инжектит зависимости в конструктор системы:
 
 ```gdscript
-@export var dependencies: ExampleEcsDependencies
-
-func create_system(ecs: ECSManager, _world: ECSWorld = null) -> ECSSystemBase:
-    return ExampleBindIntentSystem.new(ecs, dependencies)
+# register_systems игрового профиля:
+world.add_system(
+	ExampleBindIntentSystem.new(ecs, dependencies),
+	ECSSystemRunGroups.FRAME
+)
 ```
 
 Эталон сервиса: [`ecs_node_pool.gd`](examples/services/ecs_node_pool.gd) (`ECSNodePool`, без slot-ключей).
 
-**Profile (игра):** [`example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd) держит `@export var dependencies` на наследнике `ECSWorldProfile` и пробрасывает в strategies в `_init()` — это wiring для inspector, не часть ядра `ECSWorldProfile`.
+**Profile (игра):** [`example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd) держит `@export var dependencies` на наследнике `ECSWorldProfile` и пробрасывает в конструкторы систем в `register_systems` — это wiring для inspector, не часть ядра `ECSWorldProfile`.
 
 ---
 
@@ -124,7 +125,7 @@ flowchart LR
 | **ReleaseIntentSystem** | `INTENT_RELEASE` | `pool.release(node)` → `remove_component(NODE)` → снять intent |
 | **DestroySweepSystem** | `INTENT_DESTROY` | `destroy_entity` (после release) |
 
-Порядок: **порядок `system_strategies` в profile** (все в `run_group = frame`). Пример: [`example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd).
+Порядок: **порядок `add_system` в `register_systems` profile** (все в `run_group = frame`). Пример: [`example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd).
 
 ### Simulation → intent
 
@@ -192,7 +193,7 @@ ecs.register_component(PATH_ID, ECSComponent.Type.REFCOUNTED)
 | `TAG_BRIDGE_PENDING_RELEASE` | `INTENT_RELEASE` |
 | `ECSBridgeOrchestratorSystem` | `ExampleBindIntentSystem` + `ExampleReleaseIntentSystem` |
 | `ECSBridgeSyncSystem` | `ExampleNodeSyncSystem` (игра) |
-| `bridge_registry_strategy` | `@export dependencies: GameEcsDependencies` в strategies |
+| `bridge_registry_strategy` | `@export dependencies: GameEcsDependencies` на игровом профиле |
 
 ---
 

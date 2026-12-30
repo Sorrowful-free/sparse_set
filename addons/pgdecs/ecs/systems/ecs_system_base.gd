@@ -16,7 +16,7 @@ func _init(ecs_manager: ECSManager) -> void:
 	_command_buffer = ECSCommandBuffer.new(ecs_manager)
 
 ## Тело системы: переопределяйте в наследниках. Вызывается раннером каждый кадр/тик
-## (или по hz — см. [ECSSystemGroupConfig]).
+## (или по hz — см. [ECSSystemScheduler]).
 @abstract func process_system(_delta: float) -> void
 
 ## Буфер команд для отложенного создания/удаления сущностей и компонентов.

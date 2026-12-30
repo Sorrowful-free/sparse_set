@@ -1,5 +1,41 @@
 # Changelog
 
+## [3.0.0] — 2026-12-30
+
+### Removed (breaking)
+
+- Strategy-слой удалён целиком: `ECSSystemStrategy`, `ECSChunkSystemStrategy`, `ECSComponentRegistryStrategy`. На каждую систему больше не нужен парный класс-фабрика; валидация схемы живёт целиком в `ECSManager.register_*`.
+- `ECSSystemGroupConfig` удалён: `ECSSystemGroupConfig.ProcessHook` переехал на `ECSSystemScheduler.ProcessHook`.
+- `ECSWorldProfile.component_registry_strategy`, `.system_groups`, `.system_strategies`, `resolve_system_groups()` и `ECSWorld.install_system_schedule()` удалены.
+- `ECSSystemRunGroups.default_group_configs()` удалён: базовые методы профиля пустые, группы объявляются явно.
+- `get_node_lifecycles()` compatibility fallback из 2.6.4/2.6.5 удалён вместе со strategy-классом.
+- Fallback `runner.run(delta)` в `ECSWorld._process` удалён: системы, добавленные в runner мимо `world.add_system`, больше не выполняются.
+
+### Added
+
+- Регистрация кодом: `ECSWorldProfile` — composition root с виртуальными методами `register_components(ecs)`, `register_system_groups(world)`, `register_systems(world)`. Порядок `apply_profile` зафиксирован: components → scene blueprint → groups → systems.
+- Плоский API мира: `world.register_component(id, type, lifecycle)`, `world.register_tag(id)`, `world.add_system_group(name, hook, hz)`, `world.add_system(system, run_group)`, `world.set_system_group_enabled(name, enabled)`, `world.set_system_group_hz(name, hz)`.
+- Зависимости системам — через конструктор из `@export`-полей игрового профиля (`GameWorldProfile` держит subresource-контейнер и пробрасывает в `MySystem.new(ecs, deps)`).
+- `ECSSystemScheduler.add_group` / `has_group` / `bind_runner` / `set_group_enabled`; порядок групп = порядок вызовов.
+- `ECSScheduler`-валидация `add_system`: система в необъявленную группу — `push_error`, не добавляется.
+- GLOSSARY.md с каноническими терминами и ADR `ecs/adr/0001-code-registration-no-strategies.md`.
+
+### Changed
+
+- Порядок групп = порядок вызовов `add_system_group`; `execution_order` удалён.
+- `world.run_system_group` — явный override: игнорирует `enabled`/`hz` группы (флаги действуют только на автоматические tick-пути).
+- `ECSSystemScheduler.bind_runner` воспроизводит состояние: группы и hz, добавленные до биндинга, получают tickers и порядок при bind.
+- Настройки chunk-систем (`use_worker_pool`, `change_detection`, `parallel_settings`) — поля на `ECSSystemChunkBase`, выставляются в `register_systems` или конструкторе системы.
+- Примеры переписаны: registry-стратегии заменены id-классами (`ExampleComponentIds`, `ExampleIntentIds`, `ExampleNodeComponentIds`, `ExampleInstantiateNodeComponentIds`); `DemoWorldProfile` и обновлённые `ECSExampleWorldProfile` / `ExampleIntentWorldProfile` / `ExampleLifecycleWorldProfile` показывают кодовую регистрацию.
+
+### Motivation
+
+Контроль состава мира в коде и в одном месте (профиль обязателен — порядок вызовов не может рассинхронизироваться), тестируемость без `.tres`-ресурсов, удаление прослоек: стратегия была неизменяемой обёрткой над `new()` системы, а её валидация дублировала `ECSManager`.
+
+### Migration
+
+См. [MIGRATION.md](MIGRATION.md#30--регистрация-через-код-strategy-слой-удалён).
+
 ## [2.6.5] — 2026-12-02
 
 ### Added

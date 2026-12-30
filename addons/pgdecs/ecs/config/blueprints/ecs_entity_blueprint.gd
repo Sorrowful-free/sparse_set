@@ -3,7 +3,7 @@ class_name ECSEntityBlueprint extends Resource
 
 ## Абстрактный blueprint сущности: набор component_id (int) + инициализация значений.
 ## Игра наследует Resource, в [method build_component_ids] возвращает id из своего enum
-## (тот же int, что в [ECSComponentRegistryStrategy]).
+## (тот же int, что регистрируется в ECSWorldProfile.register_components).
 ##
 ## Spawn и параметры — **только** через [ECSCommandBuffer]:
 ## create + [method ECSCommandBuffer.set_component] в одном буфере, затем [method ECSCommandBuffer.execute].

@@ -98,7 +98,7 @@ for i in range(chunk.get_entity_count()):
 - **AUTO** — лёгкие системы; при малом числе задач — main thread.
 - **FORCE** — тяжёлый `process_chunk`; `task_count = min(CPU, chunk_count)`.
 
-В profile: [`ECSChunkSystemStrategy`](config/ecs_chunk_system_strategy.gd) с `@export parallel_settings`.
+На системе в `register_systems` профиля: `system.parallel_settings = ECSChunkParallelSettings.new()`.
 
 Median perf (5 runs, iterations=25000): legacy **3.38 s**, FAST **0.29 s** — см. `tests/reports/multirun_dense_fast_verify/`.
 

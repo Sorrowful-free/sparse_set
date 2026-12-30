@@ -438,3 +438,17 @@ for i in range(chunk.get_entity_count()):
 
 **Последствия:** один источник правды (нет рассинхрона slot ↔ side-table) и нет `registry.get_node(slot)` indirection. Side-tables остаются оправданными только для дедупликации/интернирования (строки, id) и внешних идентичностей (wire-id, LOD-сетки) — и там это `int`-компонент + маппинг в сервисе, а не slot в SoA; variable-length данные решает `REFCOUNTED`-компонент со структурой на сущность. `ecs.reset()` чистит значения компонентов (включая reference), но сервис ядру неизвестен: `clear()` вызывается игровым кодом.
 
+---
+
+## ADR: PGDECS 3.0 — регистрация через код, удаление strategy-слоя
+
+**Контекст (2.x):** компоненты, run groups и системы конфигурировались тремя слоями Resource-объектов: `ECSComponentRegistryStrategy` (словари схемы), `ECSSystemGroupConfig` (поля группы) и `ECSSystemStrategy`/`ECSChunkSystemStrategy` (фабрика системы). На каждую систему требовался парный класс-стратегия; зависимости проталкивались вручную через `@export` каждой стратегии, а валидация схемы дублировала `ECSManager`.
+
+**Решение (3.0):**
+
+1. **Регистрация — кодом в профиле.** `ECSWorldProfile` объявляет виртуальные `register_components(ecs)`, `register_system_groups(world)`, `register_systems(world)`; игровой наследник вызывает `ecs.register_tag`/`ecs.register_component(id, type, lifecycle)` и `world.add_system_group`/`world.add_system`. Strategy-классы и `ECSSystemGroupConfig` удалены.
+2. **Профиль обязателен и остаётся Resource** — `apply_profile` фиксирует порядок components → scene blueprint → groups → systems; `@export dependencies` на наследнике пробрасывается в конструкторы систем.
+3. **Порядок — порядком вызовов.** Порядок групп = порядок `add_system_group`; порядок систем = порядок `add_system`. `execution_order` удалён. `ProcessHook` живёт на `ECSSystemScheduler`; `add_system` в необъявленную группу — `push_error` и отказ.
+4. **Без дефолтов и deprecated.** Базовые методы профиля пустые — группы объявляются явно; strategy API удалён сразу (прецеденты 2.0 bridge, 2.5 slot-реестры).
+
+**Последствия:** настройки chunk-систем (`use_worker_pool`, `parallel_settings`) — поля на `ECSSystemChunkBase`; inspector-тюнинг частот/зависимостей — через `@export` самого профиля. Полное обоснование и отклонённые варианты: [adr/0001-code-registration-no-strategies.md](adr/0001-code-registration-no-strategies.md). Миграция: [MIGRATION.md](MIGRATION.md), [CHANGELOG.md](CHANGELOG.md).

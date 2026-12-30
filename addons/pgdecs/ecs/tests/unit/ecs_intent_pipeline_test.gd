@@ -11,7 +11,7 @@ class _IntentHarness:
 
 	func _init() -> void:
 		ecs = ECSManager.new()
-		ExampleIntentComponentRegistryStrategy.new().apply_to(ecs)
+		ExampleIntentIds.register_schema(ecs)
 
 		pool = ECSNodePool.new()
 		var dependencies: ExampleEcsDependencies = ExampleEcsDependencies.new()
@@ -31,11 +31,11 @@ class _IntentHarness:
 	func spawn_with_bind_request(position: Vector2) -> int:
 		var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
 		var temp_id: int = buf.create_entity([
-			ExampleIntentComponentRegistryStrategy.Component.POSITION,
+			ExampleIntentIds.POSITION,
 			ExampleIntentIds.INTENT_BIND_NODE,
 		])
 		buf.set_component(
-			temp_id, ExampleIntentComponentRegistryStrategy.Component.POSITION, position
+			temp_id, ExampleIntentIds.POSITION, position
 		)
 		buf.execute()
 		return _first_entity([ExampleIntentIds.INTENT_BIND_NODE])
@@ -43,12 +43,12 @@ class _IntentHarness:
 	## Spawn без запроса привязки (ноды быть не должно).
 	func spawn_plain(position: Vector2) -> int:
 		var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
-		var temp_id: int = buf.create_entity([ExampleIntentComponentRegistryStrategy.Component.POSITION])
+		var temp_id: int = buf.create_entity([ExampleIntentIds.POSITION])
 		buf.set_component(
-			temp_id, ExampleIntentComponentRegistryStrategy.Component.POSITION, position
+			temp_id, ExampleIntentIds.POSITION, position
 		)
 		buf.execute()
-		return _first_entity([ExampleIntentComponentRegistryStrategy.Component.POSITION])
+		return _first_entity([ExampleIntentIds.POSITION])
 
 	func mark(entity_id: int, tag_id: int) -> void:
 		var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)

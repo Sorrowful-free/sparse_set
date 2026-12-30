@@ -19,30 +19,26 @@ class _SceneEntity extends ECSSceneEntityBlueprint:
 		buf.set_component(entity_id, SCENE_VALUE_ID, scene_position)
 
 
-class _InspectingSystemStrategy extends ECSSystemStrategy:
-	var entity_count_when_created: int = -1
+class _SceneWorldProfile extends ECSWorldProfile:
+	var entity_count_when_systems_registered: int = -1
 
-	func create_system(ecs: ECSManager, _world: ECSWorld = null) -> ECSSystemBase:
-		entity_count_when_created = ECSQueryBuilder.new().with_component(
+	func register_components(ecs: ECSManager) -> void:
+		ecs.register_component(DEFAULT_VALUE_ID, ECSComponent.Type.PACKED_FLOAT32)
+		ecs.register_component(SCENE_VALUE_ID, ECSComponent.Type.PACKED_VECTOR2)
+
+	func register_system_groups(world: ECSWorld) -> void:
+		world.add_system_group(
+			ECSSystemRunGroups.SIMULATION, ECSSystemScheduler.ProcessHook.PROCESS
+		)
+
+	func register_systems(world: ECSWorld) -> void:
+		entity_count_when_systems_registered = ECSQueryBuilder.new().with_component(
 			SCENE_VALUE_ID
-		).build(ecs).get_entity_ids().size()
-		return ECSTestCountSystem.new(ecs)
+		).build(world.get_ecs_manager()).get_entity_ids().size()
+		world.add_system(ECSTestCountSystem.new(world.get_ecs_manager()))
 
 
-func _make_profile(strategy: ECSSystemStrategy = null) -> ECSWorldProfile:
-	var registry := ECSTestMockComponentRegistryStrategy.new()
-	registry.components_to_register = {
-		DEFAULT_VALUE_ID: ECSComponent.Type.PACKED_FLOAT32,
-		SCENE_VALUE_ID: ECSComponent.Type.PACKED_VECTOR2,
-	}
-	var result := ECSWorldProfile.new()
-	result.component_registry_strategy = registry
-	if strategy != null:
-		result.system_strategies = [strategy]
-	return result
-
-
-func _make_scene_world(assign_coordinator: bool, strategy: ECSSystemStrategy = null) -> Dictionary:
+func _make_scene_world(assign_coordinator: bool) -> Dictionary:
 	var root := Node.new()
 	var world := ECSWorld.new()
 	var coordinator := ECSSceneWorldBlueprint.new()
@@ -56,8 +52,9 @@ func _make_scene_world(assign_coordinator: bool, strategy: ECSSystemStrategy = n
 	container.add_child(marker)
 	root.add_child(world)
 	root.add_child(container)
-	world.apply_profile(_make_profile(strategy))
-	return {"root": root, "world": world, "marker": marker}
+	var world_profile := _SceneWorldProfile.new()
+	world.apply_profile(world_profile)
+	return {"root": root, "world": world, "marker": marker, "profile": world_profile}
 
 
 func _scene_entity_ids(ecs: ECSManager) -> PackedInt64Array:
@@ -93,13 +90,13 @@ func test_scene_marker_creates_entity_and_applies_marker_value_and_defaults() ->
 
 
 func test_scene_bootstrap_precedes_system_creation_and_first_tick() -> void:
-	var strategy := _InspectingSystemStrategy.new()
-	var setup: Dictionary = _make_scene_world(true, strategy)
+	var setup: Dictionary = _make_scene_world(true)
 	var root: Node = setup["root"]
 	var world: ECSWorld = setup["world"]
+	var world_profile: _SceneWorldProfile = setup["profile"]
 	add_child_autofree(root)
 
-	assert_eq(strategy.entity_count_when_created, 1)
+	assert_eq(world_profile.entity_count_when_systems_registered, 1)
 	var systems: Array[ECSSystemBase] = world.get_system_runner().get_systems()
 	assert_eq(systems.size(), 1)
 	world.get_system_runner().run(0.0)

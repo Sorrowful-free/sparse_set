@@ -2,7 +2,7 @@ class_name ECSChunkParallelSettings extends Resource
 
 ## Per-system настройки параллельной обработки чанков через WorkerThreadPool.
 ##
-## Задаётся на [ECSSystemChunkBase.parallel_settings] или через [ECSChunkSystemStrategy].
+## Задаётся на [ECSSystemChunkBase.parallel_settings] в register_systems профиля.
 ##
 ## - [member chunks_per_task] — в режиме AUTO: сколько чанков батчить на одну WTP-задачу.
 ## - [member min_parallel_tasks] — в режиме AUTO: если задач меньше — fallback на main thread.

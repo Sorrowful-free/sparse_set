@@ -1,14 +1,11 @@
 extends ECSWorld
 class_name ECSDemoWorld
 
-const POSITION_ID: int = 1
-const VELOCITY_ID: int = 2
+const POSITION_ID: int = ExampleComponentIds.Component.POSITION
+const VELOCITY_ID: int = ExampleComponentIds.Component.VELOCITY
 
 func build_profile() -> ECSWorldProfile:
-	var world_profile := ECSWorldProfile.new()
-	world_profile.component_registry_strategy = ExampleComponentRegistryStrategy.create_demo()
-	world_profile.system_strategies = [DemoMovementStrategy.new()]
-	return world_profile
+	return DemoWorldProfile.new()
 
 func bootstrap(entity_count: int = 1000, initial_velocity: float = 1.0) -> void:
 	if profile == null:

@@ -14,7 +14,7 @@ func _init(ecs_manager: ECSManager, root_node: Node) -> void:
 	_query = (
 		ECSQueryBuilder
 		. new()
-		. with_component(ExampleInstantiateNodeComponentRegistryStrategy.Component.PACKED_SCENE)
+		. with_component(ExampleInstantiateNodeComponentIds.Component.PACKED_SCENE)
 		. build(ecs_manager)
 	)
 
@@ -23,7 +23,7 @@ func process_system(_delta: float) -> void:
 	var ecs: ECSManager = get_ecs_manager()
 	var scene_components: ECSComponentPackedSceneArray = (
 		ecs.get_component_array(
-			ExampleInstantiateNodeComponentRegistryStrategy.Component.PACKED_SCENE
+			ExampleInstantiateNodeComponentIds.Component.PACKED_SCENE
 		)
 		as ECSComponentPackedSceneArray
 	)
@@ -31,7 +31,7 @@ func process_system(_delta: float) -> void:
 		return
 
 	var position_components: ECSComponentPackedVector3Array = (
-		ecs.get_component_array(ExampleInstantiateNodeComponentRegistryStrategy.Component.POSITION)
+		ecs.get_component_array(ExampleInstantiateNodeComponentIds.Component.POSITION)
 		as ECSComponentPackedVector3Array
 	)
 	var command_buffer: ECSCommandBuffer = get_command_buffer()
@@ -54,8 +54,8 @@ func process_system(_delta: float) -> void:
 			_root_node.add_child(node)
 
 		command_buffer.remove_component(
-			entity_id, ExampleInstantiateNodeComponentRegistryStrategy.Component.PACKED_SCENE
+			entity_id, ExampleInstantiateNodeComponentIds.Component.PACKED_SCENE
 		)
 		command_buffer.add_component(
-			entity_id, ExampleInstantiateNodeComponentRegistryStrategy.Component.VISUAL, node
+			entity_id, ExampleInstantiateNodeComponentIds.Component.VISUAL, node
 		)

@@ -9,7 +9,7 @@ A data-oriented ECS in GDScript: entities are stored via a sparse set, component
 - **Packed storage** — component values live in `Packed*Array` / typed `Array`; iteration runs over dense buffers with no per-entity boxing
 - **Archetypes and chunks** — entities are grouped by component set; queries return chunks, not lists of objects
 - **Command buffer** — structural changes (spawn/destroy, add/remove components) are deferred and applied in bulk after a system
-- **System groups and scheduler** — systems are bound to `_process` / `_physics_process` hooks, frequency (Hz) and `execution_order`
+- **System groups and scheduler** — systems are bound to `_process` / `_physics_process` hooks and frequency (Hz); groups are declared in code, declaration order = execution order
 - **Worker Thread Pool** — chunk systems can run in parallel (`use_worker_pool`)
 - **Code generation** — typed component arrays for built-in types and Godot nodes are generated from the editor
 - **Entity/Scene blueprints** — entity descriptions as resources, entity assembly from marker nodes in a scene
@@ -41,12 +41,12 @@ func _process(delta: float) -> void:
 	runner.run(delta)
 ```
 
-A full world with profile, strategies and scheduler:
+A full world with profile and scheduler:
 
 ```gdscript
 var world := ECSDemoWorld.new()
 add_child(world)      # recommended before bootstrap (visual host)
-world.bootstrap(1000) # profile + strategies + spawn
+world.bootstrap(1000) # profile + spawn
 ```
 
 A chunk system (the primary way to iterate):
@@ -130,7 +130,7 @@ addons/pgdecs/          # the addon (copied into a project as a whole)
     ├── components/         # component arrays + generated
     ├── systems/            # system base classes, runner, scheduler, WTP
     ├── queries/            # ECSQuery / ECSQueryBuilder / query chunks
-    ├── config/             # profile, strategies, blueprints
+    ├── config/             # profile, blueprints
     ├── examples/           # working samples (demo world, intent, nodes)
     └── tests/              # unit and perf tests, headless runners
 
@@ -153,7 +153,7 @@ Going deeper:
 - [PERFORMANCE.md](addons/pgdecs/ecs/PERFORMANCE.md) — hot path, benchmarks, change detection
 - [INTENT_PIPELINE.md](addons/pgdecs/ecs/INTENT_PIPELINE.md) — intent tags and reference components
 - [OBJECT_COMPONENTS.md](addons/pgdecs/ecs/OBJECT_COMPONENTS.md) — storage types, value/reference components
-- [CHANGELOG.md](addons/pgdecs/ecs/CHANGELOG.md) — version history (current: 2.6.5)
+- [CHANGELOG.md](addons/pgdecs/ecs/CHANGELOG.md) — version history (current: 3.0.0)
 
 ## Tests
 

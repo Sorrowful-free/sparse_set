@@ -138,82 +138,12 @@ class CountingPathLifecycle extends ECSNodePathLifecycle:
 		destroy_count += 1
 		super.on_destroy(ctx, value)
 
-class LifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
+class LifecycleProfile extends ECSWorldProfile:
 	var root_lifecycle: ECSNodeLifecycle
 
-	func get_tags() -> Array[int]:
-		return []
-
-	func get_components() -> Dictionary[int, ECSComponent.Type]:
-		return {
-			1: ECSComponent.Type.PACKED_VECTOR2,
-			20: ECSComponent.Type.NODE2D,
-		}
-
-	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
-		if root_lifecycle == null:
-			return {}
-		return {20: root_lifecycle}
-
-class LegacyLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
-	var root_lifecycle: ECSNodeLifecycle
-
-	func get_tags() -> Array[int]:
-		return []
-
-	func get_components() -> Dictionary[int, ECSComponent.Type]:
-		return {
-			1: ECSComponent.Type.PACKED_VECTOR2,
-			20: ECSComponent.Type.NODE2D,
-		}
-
-	func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
-		if root_lifecycle == null:
-			return {}
-		return {20: root_lifecycle}
-
-class PrecedenceLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
-	var generic_lifecycle: ECSNodeLifecycle
-	var legacy_lifecycle: ECSNodeLifecycle
-
-	func get_tags() -> Array[int]:
-		return []
-
-	func get_components() -> Dictionary[int, ECSComponent.Type]:
-		return {
-			19: ECSComponent.Type.NODE2D,
-			20: ECSComponent.Type.NODE2D,
-		}
-
-	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
-		return {20: generic_lifecycle}
-
-	func get_node_lifecycles() -> Dictionary[int, ECSNodeLifecycle]:
-		return {
-			19: legacy_lifecycle,
-			20: legacy_lifecycle,
-		}
-
-class InvalidLifecycleRegistryStrategy extends ECSComponentRegistryStrategy:
-	var invalid_lifecycle: ECSNodeLifecycle
-	var valid_lifecycle: ECSNodeLifecycle
-
-	func get_tags() -> Array[int]:
-		return [30]
-
-	func get_components() -> Dictionary[int, ECSComponent.Type]:
-		return {
-			2: ECSComponent.Type.INT,
-			20: ECSComponent.Type.NODE2D,
-		}
-
-	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
-		return {
-			30: invalid_lifecycle,
-			2: invalid_lifecycle,
-			99: invalid_lifecycle,
-			20: valid_lifecycle,
-		}
+	func register_components(ecs: ECSManager) -> void:
+		ecs.register_component(1, ECSComponent.Type.PACKED_VECTOR2)
+		ecs.register_component(20, ECSComponent.Type.NODE2D, root_lifecycle)
 
 func _make_visual_scene(with_animation: bool = true) -> PackedScene:
 	var root: Node2D = Node2D.new()
@@ -597,29 +527,30 @@ func test_low_level_rejects_lifecycle_for_non_node_storage_type() -> void:
 	assert_push_error("does not support storage type")
 	lifecycle.dispose()
 
-func test_registry_strategy_validation_rejects_invalid_lifecycle_ids() -> void:
+func test_register_component_rejects_invalid_lifecycle_ids() -> void:
 	var ecs: ECSManager = ECSManager.new()
-	var strategy: InvalidLifecycleRegistryStrategy = InvalidLifecycleRegistryStrategy.new()
-	strategy.invalid_lifecycle = RecordingLifecycle.new()
-	strategy.valid_lifecycle = RecordingLifecycle.new()
+	var invalid_lifecycle: RecordingLifecycle = RecordingLifecycle.new()
+	var valid_lifecycle: RecordingLifecycle = RecordingLifecycle.new()
 
-	strategy.apply_to(ecs)
+	ecs.register_tag(TAG_ID)
+	ecs.register_component(TAG_ID, ECSComponent.Type.NODE2D, invalid_lifecycle)
+	ecs.register_component(SCENE_ID, ECSComponent.Type.INT, invalid_lifecycle)
+	ecs.register_component(ROOT_ID, ECSComponent.Type.NODE2D, valid_lifecycle)
 
 	assert_true(ecs.is_tag(TAG_ID))
 	assert_null(ecs.get_component_array(SCENE_ID))
 	assert_not_null(ecs.get_component_array(ROOT_ID))
-	assert_eq(ecs.get_component_lifecycle(ROOT_ID), strategy.valid_lifecycle)
-	assert_push_error("tag 30 cannot have a component lifecycle")
-	assert_push_error("unknown component 99")
+	assert_eq(ecs.get_component_lifecycle(ROOT_ID), valid_lifecycle)
+	assert_push_error("already registered as tag")
 	assert_push_error("does not support storage type")
+	invalid_lifecycle.dispose()
+	valid_lifecycle.dispose()
 
-func test_profile_registry_strategy_is_lifecycle_composition_root() -> void:
+func test_profile_register_components_is_lifecycle_composition_root() -> void:
 	var world: ECSWorld = add_child_autofree(ECSWorld.new())
 	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
-	var strategy: LifecycleRegistryStrategy = LifecycleRegistryStrategy.new()
-	strategy.root_lifecycle = lifecycle
-	var profile: ECSWorldProfile = ECSWorldProfile.new()
-	profile.component_registry_strategy = strategy
+	var profile: LifecycleProfile = LifecycleProfile.new()
+	profile.root_lifecycle = lifecycle
 
 	world.apply_profile(profile)
 
@@ -627,21 +558,6 @@ func test_profile_registry_strategy_is_lifecycle_composition_root() -> void:
 	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
 	var entity_id: int = ecs.create_entity([POSITION_ID, ROOT_ID])
 	assert_eq(lifecycle.last_world, world)
-	ecs.destroy_entity(entity_id)
-	lifecycle.dispose()
-
-func test_legacy_node_lifecycles_strategy_alias_still_wires_node_adapter() -> void:
-	var ecs: ECSManager = ECSManager.new()
-	var lifecycle: RecordingLifecycle = RecordingLifecycle.new()
-	var strategy: LegacyLifecycleRegistryStrategy = LegacyLifecycleRegistryStrategy.new()
-	strategy.root_lifecycle = lifecycle
-
-	assert_eq(strategy.get_component_lifecycles()[ROOT_ID], lifecycle)
-	strategy.apply_to(ecs)
-
-	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
-	var entity_id: int = ecs.create_entity([POSITION_ID, ROOT_ID])
-	assert_eq(lifecycle.create_count, 1)
 	ecs.destroy_entity(entity_id)
 	lifecycle.dispose()
 
@@ -657,24 +573,6 @@ func test_node_specific_manager_aliases_forward_to_generic_lifecycle() -> void:
 	assert_false(ecs.has_node_lifecycle(POSITION_ID))
 	assert_eq(ecs.get_component_lifecycle(ROOT_ID), lifecycle)
 	lifecycle.dispose()
-
-func test_generic_lifecycle_entries_win_and_node_fallback_fills_missing() -> void:
-	var ecs: ECSManager = ECSManager.new()
-	var strategy: PrecedenceLifecycleRegistryStrategy = (
-		PrecedenceLifecycleRegistryStrategy.new()
-	)
-	var generic_lifecycle: RecordingLifecycle = RecordingLifecycle.new()
-	var legacy_lifecycle: RecordingLifecycle = RecordingLifecycle.new()
-	strategy.generic_lifecycle = generic_lifecycle
-	strategy.legacy_lifecycle = legacy_lifecycle
-
-	strategy.apply_to(ecs)
-
-	assert_eq(ecs.get_component_lifecycle(ROOT_ID), generic_lifecycle)
-	assert_eq(ecs.get_component_lifecycle(CHILD_ID), legacy_lifecycle)
-	assert_eq(ecs.get_node_lifecycle(CHILD_ID), legacy_lifecycle)
-	generic_lifecycle.dispose()
-	legacy_lifecycle.dispose()
 
 func test_reentrant_structural_mutation_inside_hook_is_rejected() -> void:
 	var ecs: ECSManager = ECSManager.new()

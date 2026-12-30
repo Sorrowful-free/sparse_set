@@ -8,7 +8,7 @@ func _init(ecs: ECSManager, dependencies: ExampleEcsDependencies) -> void:
 
 func build_query() -> ECSQuery:
 	return ECSQueryBuilder.new() \
-		.with_component(ExampleIntentComponentRegistryStrategy.Component.POSITION) \
+		.with_component(ExampleIntentIds.POSITION) \
 		.with_component(ExampleIntentIds.NODE) \
 		.build(get_ecs_manager())
 
@@ -19,7 +19,7 @@ func process_chunk(chunk: ECSQueryChunk, _delta: float) -> void:
 		ExampleIntentIds.NODE
 	) as ECSComponentNode2DArrayChunk
 	var pos_chunk: ECSComponentPackedVector2ArrayChunk = chunk.get_component_chunk(
-		ExampleIntentComponentRegistryStrategy.Component.POSITION
+		ExampleIntentIds.POSITION
 	) as ECSComponentPackedVector2ArrayChunk
 	if node_chunk == null or pos_chunk == null:
 		return

@@ -1,8 +1,14 @@
 extends ECSWorldProfile
 class_name ECSExampleWorldProfile
 
-## Пример профиля с дефолтными system_groups (simulation / network / frame).
-## Intent pipeline: см. [ExampleIntentWorldProfile](../intent/example_intent_world_profile.gd).
+## Пример профиля: схема demo + канонические группы (simulation / network / frame).
 
-func _init() -> void:
-	system_groups = ECSSystemRunGroups.default_group_configs()
+func register_components(ecs: ECSManager) -> void:
+	ExampleComponentIds.register_schema(ecs)
+
+func register_system_groups(world: ECSWorld) -> void:
+	world.add_system_group(
+		ECSSystemRunGroups.SIMULATION, ECSSystemScheduler.ProcessHook.PHYSICS_PROCESS
+	)
+	world.add_system_group(ECSSystemRunGroups.NETWORK, ECSSystemScheduler.ProcessHook.PROCESS, 20.0)
+	world.add_system_group(ECSSystemRunGroups.FRAME, ECSSystemScheduler.ProcessHook.PROCESS)

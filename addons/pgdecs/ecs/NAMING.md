@@ -19,12 +19,12 @@
 | ECSArchetype | Архетип сущностей |
 | ECSQuery, ECSQueryBuilder | Запросы |
 | ECSSystemBase, ECSSystemRunner | Системы |
-| ECSComponentRegistryStrategy | Схема ECS: `get_tags()`, `get_components()` (одна на profile) |
-| ECSSystemStrategy, ECSComponentRegistryStrategy, ECSWorldProfile | Профиль мира и стратегии |
+| ECSWorldProfile | Профиль мира: composition root (`register_components`, `register_system_groups`, `register_systems`) |
+| ECSSystemScheduler, ECSSystemGroupTicker | Расписание run groups: `ProcessHook`, `add_group`, hz |
 | `INTENT_*` | Intent-теги (marker): bind / release / destroy |
 | Reference-компонент (`NODE2D`) | В SoA лежит сама ссылка на внешний объект (`ECSComponent.Type.NODE2D`), без int-slot |
 | `*Pool` / `*Service` (игра) | Resource-**сервис** вне ECS (не реестр), напр. `ECSNodePool`: `acquire()` / `release(node)` |
-| `*EcsDependencies` | Resource-контейнер сервисов для strategies (см. ниже) |
+| `*EcsDependencies` | Resource-контейнер сервисов для систем (см. ниже) |
 | ECSEntityIdsPool, ECSEntityIdsUtils | Пул и утилиты ID |
 | ECSBitMask, ECSBitMaskOperations | Битовые маски |
 | ECSComponent | enum `Type` — типы хранилищ компонентов (packed / value / reference) |
@@ -51,7 +51,7 @@
 | Игра (общий bag) | `GameEcsDependencies` | `scripts/ecs/dependencies/` |
 | Игра (модуль) | `R_<Module>Dependencies` | `R_LodDependencies`, `R_NetworkDependencies` |
 
-`ExampleEcsDependencies` и `GameEcsDependencies` — те же идеи: `extends Resource`, `@export` на сервисы/settings, инжект в `ECSSystemStrategy.dependencies`. В доменных модулях принят префикс **`R_`** (Godot Resource) и **один bag на модуль**, не один глобальный на весь ECS.
+`ExampleEcsDependencies` и `GameEcsDependencies` — те же идеи: `extends Resource`, `@export` на сервисы/settings, инжект в конструкторы систем из `register_systems` игрового профиля. В доменных модулях принят префикс **`R_`** (Godot Resource) и **один bag на модуль**, не один глобальный на весь ECS.
 
 Сервисы (`*Pool` / `*Service`) — не хранилища per-entity данных: контракт обычно выдающе-возвратный (`acquire` / `release(node)`) или handle-based (`get_or_register` / `unregister` по wire-id). Per-entity данные живут в компонентах — reference-компонент (`NODE2D`) или `int` id; см. [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md).
 

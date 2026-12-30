@@ -67,13 +67,11 @@
 **Файлы:**
 - [`ecs_world.gd`](../ecs_world.gd)
 - [`ecs_world_profile.gd`](../config/ecs_world_profile.gd)
-- [`ecs_component_registry_strategy.gd`](../config/ecs_component_registry_strategy.gd)
-- [`ecs_system_strategy.gd`](../config/ecs_system_strategy.gd)
 - [`examples/demo/demo_world.gd`](../examples/demo/demo_world.gd)
 - [`examples/intent/example_intent_world_profile.gd`](../examples/intent/example_intent_world_profile.gd)
 - [`tests/unit/ecs_world_profile_test.gd`](../tests/unit/ecs_world_profile_test.gd)
 
-**Тип задач:** `apply_profile` guard (один раз), intent/dependencies wiring в strategies, debug warnings, примеры.
+**Тип задач:** `apply_profile` guard (один раз), intent/dependencies wiring в профиле, debug warnings, примеры.
 
 **Perf gate:** не требуется.
 

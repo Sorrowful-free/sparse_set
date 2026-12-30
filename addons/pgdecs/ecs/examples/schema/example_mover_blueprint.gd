@@ -4,11 +4,11 @@ class_name ExampleMoverBlueprint extends ECSEntityBlueprint
 
 func build_component_ids() -> PackedInt64Array:
 	return PackedInt64Array([
-		ExampleComponentRegistryStrategy.Component.POSITION,
-		ExampleComponentRegistryStrategy.Component.VELOCITY,
+		ExampleComponentIds.Component.POSITION,
+		ExampleComponentIds.Component.VELOCITY,
 	])
 
 func build_default_values() -> Dictionary:
 	return {
-		ExampleComponentRegistryStrategy.Component.VELOCITY: initial_velocity,
+		ExampleComponentIds.Component.VELOCITY: initial_velocity,
 	}

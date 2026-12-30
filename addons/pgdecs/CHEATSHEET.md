@@ -105,21 +105,13 @@ Generic contract — `ECSComponentLifecycle`; удобные typed adapters — 
 create при create/add и destroy ровно один раз при remove/destroy/reset. Generated
 storage не меняется: handler привязан к registered component id.
 
-Полный gameplay pipeline — profile + registry strategy (composition root), а не
-ручная регистрация в менеджере:
+Полный gameplay pipeline — profile (composition root): компоненты и lifecycle
+регистрируются кодом в `register_components` игрового профиля:
 
 ```gdscript
-func get_components() -> Dictionary[int, ECSComponent.Type]:
-	return {
-		MyIds.VISUAL_ROOT: ECSComponent.Type.NODE2D,
-		MyIds.PHYSICS_BODY: ECSComponent.Type.RID,
-	}
-
-func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
-	return {
-		MyIds.VISUAL_ROOT: visual_root_lifecycle,  # ECSNodeLifecycle adapter
-		MyIds.PHYSICS_BODY: physics_body_lifecycle # game-specific ECSRIDLifecycle
-	}
+func register_components(ecs: ECSManager) -> void:
+	ecs.register_component(MyIds.VISUAL_ROOT, ECSComponent.Type.NODE2D, visual_root_lifecycle)
+	ecs.register_component(MyIds.PHYSICS_BODY, ECSComponent.Type.RID, physics_body_lifecycle)
 ```
 
 `ECSRIDLifecycle` только validate/adapt'ит RID. Он не создаёт physics bodies, shapes,
@@ -256,8 +248,18 @@ get_ecs_manager() -> ECSManager
 get_command_buffer() -> ECSCommandBuffer
 
 # мир
+world.register_component(id, ECSComponent.Type.X, lifecycle := null)
+world.register_tag(id)
+world.add_system_group(name, ECSSystemScheduler.ProcessHook.*, hz := 0.0)
+world.set_system_group_enabled(name, bool) / world.set_system_group_hz(name, hz)
+world.add_system(system, run_group := &"")   # &"" → system.run_group; группа должна быть объявлена
 world.run_system_group(group: StringName, delta: float) -> void
 world.apply_profile(profile: ECSWorldProfile) -> void   # ровно один раз за lifecycle
+
+# профиль (игровой наследник ECSWorldProfile): composition root
+register_components(ecs)        # схема: register_tag / register_component
+register_system_groups(world)   # группы: add_system_group; порядок вызовов = порядок выполнения
+register_systems(world)         # системы: add_system(MySystem.new(ecs, deps))
 
 # bootstrap и тесты — ВНЕ process_chunk, сразу настоящий id
 ecs.create_entity_packed(component_ids: PackedInt64Array) -> int
@@ -267,11 +269,12 @@ ecs.destroy_entity(entity_id: int) -> void
 
 ## Планирование групп
 
-- Группа — ресурс `ECSSystemGroupConfig`: `group`, `enabled`, `process_hook`,
-  `hz`, `execution_order`.
-- Хуки: `PHYSICS_PROCESS`, `PROCESS`, `MANUAL`.
+- Группа объявляется кодом: `world.add_system_group(name, hook, hz)` в
+  `register_system_groups` профиля; `ECSSystemGroupConfig` удалён в 3.0.
+- Хуки — `ECSSystemScheduler.ProcessHook`: `PHYSICS_PROCESS`, `PROCESS`, `MANUAL`.
 - `hz = 0` — каждый тик своего хука; `hz > 0` — через тикер с фиксированным шагом.
-- `execution_order` сортирует группы **только внутри одного хука**.
+- Порядок групп = порядок вызовов `add_system_group` (внутри хука и в runner).
+- Runtime: `set_system_group_enabled` / `set_system_group_hz`.
 - `ECSWorld._process` тикает `PROCESS`-группы, затем flush ручных буферов, затем
   сборку архетипов. `_physics_process` тикает `PHYSICS_PROCESS` и **ничего не
   флашит** — учитывай, если ставишь туда систему с command buffer.
@@ -304,7 +307,7 @@ ecs.destroy_entity(entity_id: int) -> void
 
 ## Устаревшее — не использовать
 
-`InitStrategy`, `RegistryConfig`, `build_registry`, `visual_registry_strategy`, `ECSVisual*`, `ECSBridge*`, `absorb()`, slot-реестры (`ECSNodeRegistry`, `*_SLOT`, `INVALID_SLOT`).
+`InitStrategy`, `RegistryConfig`, `build_registry`, `visual_registry_strategy`, `ECSVisual*`, `ECSBridge*`, `absorb()`, slot-реестры (`ECSNodeRegistry`, `*_SLOT`, `INVALID_SLOT`), `ECSSystemStrategy`, `ECSChunkSystemStrategy`, `ECSComponentRegistryStrategy`, `ECSSystemGroupConfig`, `install_system_schedule`, `resolve_system_groups`, `default_group_configs`, `get_node_lifecycles`, `get_component_lifecycles` на стратегии.
 
 Внешние объекты — reference-компоненты (`NODE`, `NODE2D`, `RESOURCE`, `REFCOUNTED`), ссылка лежит в SoA.
 

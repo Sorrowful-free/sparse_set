@@ -1,5 +1,7 @@
 # План: lifecycle hooks для Node-компонентов
 
+> **Статус:** исторический план — описывает API до 3.0. Strategy-слой удалён; актуальная регистрация — кодом через `ECSWorldProfile` (см. `addons/pgdecs/ecs/MIGRATION.md` §3.0).
+
 ## Implementation outcome в 2.6.5
 
 Исходный план ниже описывает Node-only версию 2.6.4. В 2.6.5 контракт обобщён без параллельных invocation paths:

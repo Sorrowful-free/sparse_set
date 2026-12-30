@@ -39,7 +39,6 @@ if (-not $godot) { $godot = "godot" }
 - `unit/ecs_command_buffer_test.gd` — отложенные команды и execute
 - `unit/ecs_system_runner_test.gd` — SystemRunner, per-system flush
 - `unit/ecs_system_scheduler_test.gd` — ECSSystemScheduler
-- `unit/ecs_system_group_config_test.gd` — group config preset
 - `unit/ecs_system_chunk_base_test.gd` — ECSSystemChunkBase (single-thread + worker pool)
 - `unit/ecs_regression_test.gd` — регрессии (without > max component, stale handle, add/remove)
 - `unit/ecs_archetype_chunk_test.gd` — dense add/remove, swap-remove, slots
@@ -48,7 +47,7 @@ if (-not $godot) { $godot = "godot" }
 - `unit/ecs_entity_blueprint_test.gd` — blueprint spawn, `build_default_values`, `apply_defaults`, node bindings (`build_node_bindings`, `spawn_*_bound`)
 - `unit/ecs_intent_pipeline_test.gd` — smoke lazy-пути: spawn → bind → sync → release → destroy sweep
 - `unit/ecs_world_demo_test.gd` — smoke `ECSDemoWorld.bootstrap()` и движение (simulation / `_physics_process`)
-- `unit/ecs_world_profile_test.gd` — profile strategies, `reset_world`, повторный apply
+- `unit/ecs_world_profile_test.gd` — регистрация через profile, `reset_world`, повторный apply
 
 CI: `.github/workflows/ecs-tests.yml` (Godot 4.7 + `run_composer_gates_headless.gd`).
 

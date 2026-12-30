@@ -16,7 +16,7 @@ Data-oriented ECS для Godot 4.x (GDScript). Документ описывае
 10. [Command buffer](#command-buffer)
 11. [Change detection](#change-detection)
 12. [Мир (ECSWorld)](#мир-ecsworld)
-13. [Configuration (profile, registry, strategies)](#configuration-profile-registry-strategies)
+13. [Configuration (profile — регистрация кодом)](#configuration-profile--регистрация-кодом)
 14. [Intent pipeline и внешние данные](#intent-pipeline-и-внешние-данные)
 15. [Threading и reentrancy](#threading-и-reentrancy)
 16. [Структура каталогов](#структура-каталогов)
@@ -55,15 +55,13 @@ var world := ECSDemoWorld.new()
 world.bootstrap(1000)
 add_child(world)
 
-# Свой профиль:
-var profile := ECSWorldProfile.new()
-profile.component_registry_strategy = ExampleComponentRegistryStrategy.create_demo()
-profile.system_strategies = [DemoMovementStrategy.new()]
+# Свой профиль (наследник ECSWorldProfile):
+var profile := DemoWorldProfile.new()
 world.apply_profile(profile)
 # spawn — в коде игры, не в профиле:
 var arch := world.get_ecs_manager().prepare_archetype([
-    ExampleComponentRegistryStrategy.Component.POSITION,
-    ExampleComponentRegistryStrategy.Component.VELOCITY,
+    ExampleComponentIds.Component.POSITION,
+    ExampleComponentIds.Component.VELOCITY,
 ])
 world.get_ecs_manager().create_entities_packed(100, arch)
 ```
@@ -170,15 +168,15 @@ ECSEntityIdsUtils.chunk_index_from_handle(handle)
 ### Регистрация
 
 ```gdscript
-# Полный gameplay pipeline: profile + ECSComponentRegistryStrategy (composition root).
-# Низкоуровневый вариант для тестов/bootstrap:
+# Полный gameplay pipeline: register_components в наследнике ECSWorldProfile (composition root).
+# Те же вызовы доступны на world/ecs для тестов и bootstrap:
 ecs.register_component(POSITION_ID, ECSComponent.Type.PACKED_VECTOR2)
 ecs.register_component(VISUAL_ROOT_ID, ECSComponent.Type.NODE2D, visual_root_lifecycle)
 ```
 
 Типы хранилищ — enum `ECSComponent.Type` (`PACKED_*`, строгие value/reference через `Array[T]`, generic `OBJECT`). Список генерируемых классов: [`editor/ecs_code_gen.gd`](editor/ecs_code_gen.gd); полная таблица — [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md).
 
-Опциональный третий параметр `component_lifecycle` регистрирует synchronous ownership/resolution contract конкретного component id; generated storage classes не меняются. Совместимость проверяется через `lifecycle.supports_storage_type(storage_type)`. Нормальный путь — вернуть adapters из `ECSComponentRegistryStrategy.get_component_lifecycles()`, чтобы profile/strategy оставались composition root и владели wiring pools/dependencies/server configuration.
+Опциональный третий параметр `component_lifecycle` регистрирует synchronous ownership/resolution contract конкретного component id; generated storage classes не меняются. Совместимость проверяется через `lifecycle.supports_storage_type(storage_type)`. Нормальный путь — adapters передаются в `register_components` профиля, чтобы profile оставался composition root и владел wiring pools/dependencies/server configuration.
 
 ### Два уровня API
 
@@ -320,7 +318,7 @@ chunk.get_component_version(component_id)
 1. Реализовать `build_query()` → `ECSQuery` (вызывается из `_init`; поля, которые здесь читаются, присваивайте **до** `super(...)`).
 2. Реализовать `process_chunk(chunk, delta)`.
 3. Опционально: `change_detection = true`, `use_worker_pool = true` (только чтение в WTP).
-4. Настройка WTP per-system: `parallel_settings` ([`ECSChunkParallelSettings`](systems/ecs_chunk_parallel_settings.gd)) или через [`ECSChunkSystemStrategy`](config/ecs_chunk_system_strategy.gd) в profile.
+4. Настройка WTP per-system: `parallel_settings` ([`ECSChunkParallelSettings`](systems/ecs_chunk_parallel_settings.gd)) — поле на системе, выставляется в `register_systems` профиля.
 
 | Поле | Режим | Смысл |
 |------|--------|--------|
@@ -356,7 +354,7 @@ class MySystem extends ECSSystemChunkBase:
 ```gdscript
 runner.add_system(system, run_group)
 runner.run_group(&"simulation", delta)  # process_system систем группы + PER_SYSTEM flush после каждой
-runner.run(delta)                       # все группы по execution_order из schedule
+runner.run(delta)                       # все группы в порядке объявления (add_system_group)
 runner.flush_manual_command_buffers()   # MANUAL mode
 ```
 
@@ -364,18 +362,16 @@ runner.flush_manual_command_buffers()   # MANUAL mode
 
 ### Группы и расписание (настройка в игре)
 
-В [`ECSWorldProfile`](config/ecs_world_profile.gd):
+Группы объявляются кодом в `register_system_groups` профиля: `world.add_system_group(name, hook, hz)`. Hook — `ECSSystemScheduler.ProcessHook` (`PHYSICS_PROCESS` / `PROCESS` / `MANUAL`); `hz = 0` — каждый тик hook. Порядок групп = порядок вызовов; система попадает в группу через `world.add_system(system, run_group)` в `register_systems`. `add_system` в необъявленную группу — `push_error` и отказ.
 
-- `system_groups: Array[ECSSystemGroupConfig]` — hook (`PHYSICS_PROCESS` / `PROCESS` / `MANUAL`), `hz`, `execution_order`
-- `ECSSystemStrategy.run_group` — в какую фазу попадает система
+Дефолтов нет: канонический набор (simulation @ physics, network @ 20 Hz, frame @ process) объявляется явно — пример: [`examples/schema/example_world_profile.gd`](examples/schema/example_world_profile.gd).
 
-Пустой `system_groups` → пресет `ECSSystemRunGroups.default_group_configs()` (simulation @ physics, network @ 20 Hz, frame @ process).
-
-[`ECSSystemScheduler`](systems/ecs_system_scheduler.gd) маршрутизирует группы; пример профиля: [`examples/schema/example_world_profile.gd`](examples/schema/example_world_profile.gd).
+[`ECSSystemScheduler`](systems/ecs_system_scheduler.gd) маршрутизирует группы.
 
 ```gdscript
 world.run_system_group(&"cutscene", delta)  # MANUAL hook
-world.get_system_scheduler().set_group_hz(&"network", 10.0)
+world.set_system_group_hz(&"network", 10.0)
+world.set_system_group_enabled(&"network", false)
 ```
 
 ---
@@ -418,27 +414,25 @@ buf.execute()  # вызывается раннером автоматическ�
 @export var profile: ECSWorldProfile
 ```
 
-`ECSWorld` создаёт `ECSManager`, `ECSSystemRunner` и `ECSSystemScheduler` из `profile`. `_physics_process` — группы с hook `PHYSICS_PROCESS`; `_process` — группы `PROCESS`, затем `flush_manual_command_buffers`, `flush_archetype_gc_if_pending`. Повторный `apply_profile` игнорируется. `reset_world()` очищает менеджер, системы и сбрасывает флаг profile — для reload сцены.
+`ECSWorld` создаёт `ECSManager`, `ECSSystemRunner` и `ECSSystemScheduler` из `profile`. `apply_profile` фиксирует порядок: `register_components` → scene blueprint → `register_system_groups` → `register_systems`. `_physics_process` — группы с hook `PHYSICS_PROCESS`; `_process` — группы `PROCESS`, затем `flush_manual_command_buffers`, `flush_archetype_gc_if_pending`. Повторный `apply_profile` игнорируется. `reset_world()` очищает менеджер, системы, группы и сбрасывает флаг profile — для reload сцены.
 
 Внешние данные со сложным lifecycle (Node в сцене, RID, variable arrays) используют reference-компоненты (`NODE`/`NODE2D`/`RESOURCE`/…) в SoA. Простой synchronous Node/RID ownership закрывается registered lifecycle hooks; complex asynchronous/многофазный lifecycle — intent-тегами, упорядоченными системами и Resource-сервисами. См. [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md), [INTENT_PIPELINE.md](INTENT_PIPELINE.md).
 
 ---
 
-## Configuration (profile, registry, strategies)
+## Configuration (profile — регистрация кодом)
 
 | Класс | Роль |
 |-------|------|
-| [`ECSComponentRegistryStrategy`](config/ecs_component_registry_strategy.gd) | `get_tags()` + `get_components()` + optional `get_component_lifecycles()` → `apply_to(ecs)` (одна на profile) |
-| [`ECSSystemStrategy`](config/ecs_system_strategy.gd) | `@export` + `create_system(ecs, world)`; `run_group` |
-| [`ECSSystemGroupConfig`](config/ecs_system_group_config.gd) | run_group, hook, hz, execution_order |
-| [`ECSWorldProfile`](config/ecs_world_profile.gd) | component registry strategy + system strategies + `system_groups` |
-| [`ECSEntityBlueprint`](config/ecs_entity_blueprint.gd) | абстрактный blueprint сущности (игра наследует Resource) |
+| [`ECSWorldProfile`](config/ecs_world_profile.gd) | composition root: `register_components(ecs)`, `register_system_groups(world)`, `register_systems(world)` |
+| [`ECSSystemScheduler`](systems/ecs_system_scheduler.gd) | `ProcessHook`, `add_group`, маршрутизация tick по hook и hz |
+| [`ECSEntityBlueprint`](config/blueprints/ecs_entity_blueprint.gd) | абстрактный blueprint сущности (игра наследует Resource) |
 
-Порядок `apply_to_world`: component registry strategy → `install_system_schedule` → system strategies. `ECSWorld.apply_profile` вызывается **один раз**; повторный вызов игнорируется (debug warning).
+`ECSWorld.apply_profile` вызывается **один раз** и фиксирует порядок: `register_components` → scene blueprint → `register_system_groups` → `register_systems`; повторный вызов игнорируется (debug warning).
 
-**Composition root.** Полная регистрация компонентов в gameplay идёт через `ECSWorldProfile` + одну `ECSComponentRegistryStrategy`. Strategy не только возвращает storage types, но и собирает lifecycle adapters через `get_component_lifecycles()`: pools, PackedScene, root paths и server-specific configuration передаются adapters как уже настроенные dependencies. Поэтому разные worlds могут использовать разные pool instances без global pool registry. Низкоуровневый `ECSManager.register_component(..., lifecycle)` остаётся для unit tests, bootstrap и special cases.
+**Composition root.** Полная регистрация компонентов в gameplay идёт через `ECSWorldProfile.register_components`: прямые вызовы `ecs.register_tag` / `ecs.register_component(id, type, lifecycle)`. Lifecycle adapters получают pools, PackedScene, root paths и server-specific configuration как уже настроенные dependencies из `@export`-полей профиля. Поэтому разные worlds могут использовать разные pool instances без global pool registry. Низкоуровневый `ECSManager.register_component(..., lifecycle)` остаётся для unit tests, bootstrap и special cases.
 
-**Зависимости и ядро:** [`ECSWorldProfile`](config/ecs_world_profile.gd) **не знает** про `dependencies` — это поле только в **игровом** наследнике profile (удобство inspector + один subresource на сцену). В runtime зависимости попадают в системы через `@export` в [`ECSSystemStrategy`](config/ecs_system_strategy.gd) (напрямую или проброс из `GameEcsWorldProfile._init()`).
+**Зависимости и ядро:** [`ECSWorldProfile`](config/ecs_world_profile.gd) **не знает** про `dependencies` — это поле только в **игровом** наследнике profile (удобство inspector + один subresource на сцену). В runtime зависимости попадают в системы через конструктор: `world.add_system(MySystem.new(ecs, dependencies.node_pool))` в `register_systems`.
 
 Игровые `Resource`-сервисы живут вне SoA; контейнер — `ExampleEcsDependencies` / `GameEcsDependencies` / `R_<Module>Dependencies` (см. [NAMING.md](NAMING.md)).
 
@@ -446,7 +440,7 @@ Spawn и precache архетипов — через blueprint или `prepare_ar
 
 ### ECSEntityBlueprint
 
-Абстрактный `Resource` по тому же принципу, что `ECSComponentRegistryStrategy`: ядро — `int` component id, игра — enum в наследнике.
+Абстрактный `Resource`: ядро работает с `int` component id, игра держит enum в наследнике.
 
 ```gdscript
 class_name GoblinBlueprint extends ECSEntityBlueprint
@@ -504,20 +498,17 @@ Bootstrap и системы: один буфер на кадр/фазу — crea
 | `INTENT_RELEASE` | marker: release ноды перед destroy (unmanaged/complex lifecycle) |
 | `INTENT_DESTROY` | marker: готово к `destroy_entity` после release |
 | Resource-сервис (`ECSNodePool`) | вне SoA: `acquire()` / `release(node)` / `clear()` |
-| `ExampleEcsDependencies` | контейнер `@export` сервисов для strategies (`node_pool`) |
+| `ExampleEcsDependencies` | контейнер `@export` сервисов для систем (`node_pool`) |
 
 Присутствие ноды — это членство в архетипе (`with_component(NODE)` / `without_component(NODE)`): источник правды один, индирекция `registry.get_node(slot)` в sync-системах не нужна, а bind/release — структурные изменения (`add_component` / `remove_component`). При `reset_world()` вызовите `clear()` у сервиса-пула в игровом коде: `ecs.reset()` очищает компонентные чанки (включая reference) сам, но сервис ядру неизвестен.
 
 Для managed components `destroy_entity`, batch destroy и `reset()` вызывают destroy hook exactly-once, поэтому ручной release перед destroy не нужен. Root lifecycle владеет всей hierarchy; child NodePath components — borrowed references и обычно no-op в `on_destroy`. Если child resolver зависит от root, используйте ordered late add в command stream (`add root`, затем `add child`): core не сортирует dependency graph. Не смешивайте managed lifecycle и ручной intent release на одном component id без сознательной интеграции.
 
-Порядок систем в кадре (пример): **Bind → Sync → Release → DestroySweep** — см. [`examples/intent/example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd).
+Порядок систем в кадре (пример): **Bind → Sync → Release → DestroySweep** — порядок `add_system` в `register_systems` профиля, см. [`examples/intent/example_intent_world_profile.gd`](examples/intent/example_intent_world_profile.gd).
 
 ```gdscript
-class_name ExampleBindIntentStrategy extends ECSSystemStrategy
-@export var dependencies: ExampleEcsDependencies
-
-func create_system(ecs: ECSManager, _world: ECSWorld = null) -> ECSSystemBase:
-    return ExampleBindIntentSystem.new(ecs, dependencies)
+# register_systems игрового профиля:
+world.add_system(ExampleBindIntentSystem.new(ecs, dependencies), ECSSystemRunGroups.FRAME)
 ```
 
 Полная спецификация: [INTENT_PIPELINE.md](INTENT_PIPELINE.md), [OBJECT_COMPONENTS.md](OBJECT_COMPONENTS.md). Миграция с 1.x bridge: [MIGRATION.md](MIGRATION.md#20--bridge-layer-removed-breaking).
@@ -543,7 +534,7 @@ func create_system(ecs: ECSManager, _world: ECSWorld = null) -> ECSSystemBase:
 addons/pgdecs/ecs/
 ├── ecs_manager.gd
 ├── ecs_world.gd
-├── config/                 # Strategy (component, system), ECSWorldProfile
+├── config/                 # ECSWorldProfile, blueprints
 ├── ecs_command_buffer.gd
 ├── entities/
 ├── components/
@@ -560,14 +551,14 @@ addons/pgdecs/ecs/
 ```
 examples/
 ├── demo/                   # runnable: demo_world, movement
-├── schema/                 # registry ids, profiles, blueprints
+├── schema/                 # id-классы компонентов, profiles, blueprints
 ├── intent/                 # bind → sync → release → destroy sweep
 ├── lifecycle/              # PackedScene/pool/NodePath lifecycle adapters
 ├── dependencies/           # ExampleEcsDependencies
 └── services/               # ECSNodePool и др. Resource-сервисы
 ```
 
-В `intent/` **systems и strategies в одной папке** — сжато для наглядности аддона. В игре держите [`systems/`](#layout-модуля-в-игре) и `strategies/` раздельно.
+В `intent/` **systems и profile в одной папке** — сжато для наглядности аддона. В игре держите [`systems/`](#layout-модуля-в-игре) отдельно от профилей.
 
 ### Игра (рекомендуемый layout)
 
@@ -576,30 +567,27 @@ examples/
 ```
 scripts/ecs/
 ├── bootstrap/
-├── config/                 # GameEcsComponentRegistry, GameEcsWorldProfile
+├── config/                 # GameComponentIds (enum), GameEcsWorldProfile
 ├── dependencies/           # один GameEcsDependencies (.tres)
 ├── services/
 ├── blueprints/
-├── systems/
-└── strategies/
+└── systems/
 ```
 
-**Крупный / доменный проект** — feature-модули; `dependencies`, `systems`, `strategies` **внутри модуля**, не на корне:
+**Крупный / доменный проект** — feature-модули; `dependencies` и `systems` **внутри модуля**, не на корне:
 
 ```
 scripts/ecs/
 ├── bootstrap/
-├── config/                 # общий GameEcsWorldProfile, shared component registry
+├── config/                 # общий GameEcsWorldProfile, shared component ids
 ├── common/                 # shared utils, ids
 ├── lod/
 │   ├── dependencies/       # R_LodDependencies
 │   ├── services/           # опционально, только для lod
-│   ├── systems/
-│   └── strategies/
+│   └── systems/
 ├── navigation/
 │   ├── dependencies/       # R_NavigationDependencies
-│   ├── systems/
-│   └── strategies/
+│   └── systems/
 └── tests/
 ```
 
@@ -609,14 +597,13 @@ scripts/ecs/
 
 | Папка | Содержимое |
 |-------|------------|
-| `dependencies/` | `R_<Module>Dependencies` — bag сервисов и settings для strategies модуля |
+| `dependencies/` | `R_<Module>Dependencies` — bag сервисов и settings для систем модуля |
 | `services/` | Resource-сервисы, если не shared на корне |
 | `systems/` | `ECSSystemChunkBase` / `ECSSystemBase` |
-| `strategies/` | `ECSSystemStrategy`, `@export var dependencies: R_<Module>Dependencies` |
 
-Корневой `scripts/ecs/dependencies/` — только если один общий `GameEcsDependencies` на весь мир. Иначе — **один bag на модуль** (`lod_dependencies` на profile пробрасывается в lod-strategies).
+Корневой `scripts/ecs/dependencies/` — только если один общий `GameEcsDependencies` на весь мир. Иначе — **один bag на модуль** (`lod_dependencies` на profile пробрасывается в конструкторы lod-систем).
 
-**Profile как wiring hub (игра):** наследник `ECSWorldProfile` может держать `@export var lod_dependencies: R_LodDependencies` и в `_init()` / `_setup_strategies()` присваивать `strategy.dependencies = lod_dependencies`. Ядро PGDECS этого не требует и не объявляет — это слой игры.
+**Profile как wiring hub (игра):** наследник `ECSWorldProfile` может держать `@export var lod_dependencies: R_LodDependencies` и в `register_systems` передавать его в `MyLodSystem.new(ecs, lod_dependencies)`. Ядро PGDECS этого не требует и не объявляет — это слой игры.
 
 Именование контейнеров: [NAMING.md](NAMING.md#зависимости-и-сервисы-в-игре).
 

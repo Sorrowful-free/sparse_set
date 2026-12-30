@@ -8,16 +8,16 @@ func _init(ecs: ECSManager, speed_mul: float = 1.0) -> void:
 
 func build_query() -> ECSQuery:
 	return ECSQueryBuilder.new()\
-		.with_component(ExampleComponentRegistryStrategy.Component.POSITION)\
-		.with_component(ExampleComponentRegistryStrategy.Component.VELOCITY)\
+		.with_component(ExampleComponentIds.Component.POSITION)\
+		.with_component(ExampleComponentIds.Component.VELOCITY)\
 		.build(get_ecs_manager())
 
 func process_chunk(chunk: ECSQueryChunk, delta: float) -> void:
 	var pos_chunk: ECSComponentPackedVector2ArrayChunk = chunk.get_component_chunk(
-		ExampleComponentRegistryStrategy.Component.POSITION
+		ExampleComponentIds.Component.POSITION
 	) as ECSComponentPackedVector2ArrayChunk
 	var vel_chunk: ECSComponentPackedFloat32ArrayChunk = chunk.get_component_chunk(
-		ExampleComponentRegistryStrategy.Component.VELOCITY
+		ExampleComponentIds.Component.VELOCITY
 	) as ECSComponentPackedFloat32ArrayChunk
 	if pos_chunk == null or vel_chunk == null:
 		return

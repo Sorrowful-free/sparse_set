@@ -96,27 +96,6 @@ class RecordingIntLifecycle extends ECSComponentLifecycle:
 class NodeProbeLifecycle extends ECSNodeLifecycle:
 	pass
 
-class RIDRegistryStrategy extends ECSComponentRegistryStrategy:
-	var rid_lifecycle: ECSRIDLifecycle
-	var incompatible_lifecycle: ECSComponentLifecycle
-
-	func get_tags() -> Array[int]:
-		return [TAG_ID]
-
-	func get_components() -> Dictionary[int, ECSComponent.Type]:
-		return {
-			HEALTH_ID: ECSComponent.Type.INT,
-			BODY_ID: ECSComponent.Type.RID,
-		}
-
-	func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
-		return {
-			TAG_ID: incompatible_lifecycle,
-			HEALTH_ID: incompatible_lifecycle,
-			UNKNOWN_ID: incompatible_lifecycle,
-			BODY_ID: rid_lifecycle,
-		}
-
 func _rid_value(ecs: ECSManager, entity_id: int, component_id: int) -> RID:
 	return ecs.get_component_value(entity_id, component_id) as RID
 
@@ -311,18 +290,19 @@ func test_node_specific_aliases_do_not_forward_rid_lifecycle() -> void:
 	assert_null(ecs.get_node_lifecycle(BODY_ID))
 	assert_false(ecs.has_node_lifecycle(BODY_ID))
 
-func test_registry_strategy_rejects_invalid_rid_lifecycle_ids() -> void:
+func test_register_component_rejects_invalid_rid_lifecycle_ids() -> void:
 	var ecs: ECSManager = ECSManager.new()
-	var strategy: RIDRegistryStrategy = RIDRegistryStrategy.new()
-	strategy.incompatible_lifecycle = PhysicsBodyLifecycle.new()
-	strategy.rid_lifecycle = PhysicsBodyLifecycle.new()
+	var incompatible_lifecycle: PhysicsBodyLifecycle = PhysicsBodyLifecycle.new()
+	var rid_lifecycle: PhysicsBodyLifecycle = PhysicsBodyLifecycle.new()
 
-	strategy.apply_to(ecs)
+	ecs.register_tag(TAG_ID)
+	ecs.register_component(TAG_ID, ECSComponent.Type.RID, incompatible_lifecycle)
+	ecs.register_component(HEALTH_ID, ECSComponent.Type.INT, incompatible_lifecycle)
+	ecs.register_component(BODY_ID, ECSComponent.Type.RID, rid_lifecycle)
 
 	assert_true(ecs.is_tag(TAG_ID))
 	assert_null(ecs.get_component_array(HEALTH_ID))
 	assert_not_null(ecs.get_component_array(BODY_ID))
-	assert_eq(ecs.get_component_lifecycle(BODY_ID), strategy.rid_lifecycle)
-	assert_push_error("tag 41 cannot have a component lifecycle")
-	assert_push_error("unknown component 99")
+	assert_eq(ecs.get_component_lifecycle(BODY_ID), rid_lifecycle)
+	assert_push_error("already registered as tag")
 	assert_push_error("does not support storage type")

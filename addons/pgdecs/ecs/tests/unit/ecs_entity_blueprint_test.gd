@@ -43,18 +43,18 @@ func test_spawn_one_returns_temp_id() -> void:
 
 func test_example_mover_blueprint_with_demo_schema() -> void:
 	var ecs: ECSManager = ECSManager.new()
-	ExampleComponentRegistryStrategy.create_demo().apply_to(ecs)
+	ExampleComponentIds.register_schema(ecs)
 	var blueprint: ExampleMoverBlueprint = ExampleMoverBlueprint.new()
 	blueprint.initial_velocity = 2.5
 	var buf: ECSCommandBuffer = ECSCommandBuffer.new(ecs)
 	blueprint.spawn_one(buf)
 	buf.execute()
 	var entity_ids: PackedInt64Array = ECSQueryBuilder.new().with_component(
-		ExampleComponentRegistryStrategy.Component.VELOCITY
+		ExampleComponentIds.Component.VELOCITY
 	).build(ecs).get_entity_ids()
 	assert_eq(entity_ids.size(), 1)
 	var vel: ECSComponentPackedFloat32Array = ecs.get_component_array(
-		ExampleComponentRegistryStrategy.Component.VELOCITY
+		ExampleComponentIds.Component.VELOCITY
 	) as ECSComponentPackedFloat32Array
 	assert_eq(vel.get_component(entity_ids[0]), 2.5)
 

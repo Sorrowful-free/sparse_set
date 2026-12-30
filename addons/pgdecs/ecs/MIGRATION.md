@@ -2,6 +2,67 @@
 
 Этот документ покрывает API создания сущностей в `ECSManager`.
 
+> **Внимание:** секции ниже 3.0 описывают исторические миграции — API, которые в них
+> фигурируют как «стало» (стратегии, `system_groups`, `execution_order`), удалены в 3.0.
+> Миграция на актуальную версию — сразу по секции 3.0.
+
+## 3.0 — регистрация через код, strategy-слой удалён
+
+Resource-стратегии и конфиги групп удалены. Схема, run groups и системы регистрируются кодом в виртуальных методах `ECSWorldProfile`.
+
+```gdscript
+# было (2.6.x)
+class_name GameWorldProfile extends ECSWorldProfile
+
+func _init() -> void:
+	system_groups = ECSSystemRunGroups.default_group_configs()
+	component_registry_strategy = GameComponentRegistryStrategy.new()
+	var move := MoveSystemStrategy.new()
+	move.run_group = ECSSystemRunGroups.SIMULATION
+	move.dependencies = dependencies
+	system_strategies = [move]
+
+# стало (3.0)
+class_name GameWorldProfile extends ECSWorldProfile
+
+func register_components(ecs: ECSManager) -> void:
+	ecs.register_component(GameIds.POSITION, ECSComponent.Type.PACKED_VECTOR2)
+	ecs.register_component(GameIds.VISUAL_ROOT, ECSComponent.Type.NODE2D, visual_root_lifecycle)
+	ecs.register_tag(GameIds.PROJECTILE)
+
+func register_system_groups(world: ECSWorld) -> void:
+	world.add_system_group(ECSSystemRunGroups.SIMULATION, ECSSystemScheduler.ProcessHook.PHYSICS_PROCESS)
+	world.add_system_group(ECSSystemRunGroups.NETWORK, ECSSystemScheduler.ProcessHook.PROCESS, 20.0)
+	world.add_system_group(ECSSystemRunGroups.FRAME, ECSSystemScheduler.ProcessHook.PROCESS)
+
+func register_systems(world: ECSWorld) -> void:
+	world.add_system(MoveSystem.new(world.get_ecs_manager(), dependencies))
+```
+
+| Было (2.6.x) | Стало (3.0) |
+|---|---|
+| `ECSComponentRegistryStrategy.get_tags()` / `get_components()` | `register_components(ecs)`: `ecs.register_tag` / `ecs.register_component(id, type)` |
+| `get_component_lifecycles()` / `get_node_lifecycles()` | lifecycle третьим аргументом `ecs.register_component(id, type, lifecycle)` |
+| `strategy.enabled = false` | не регистрировать компонент; `system.enabled` остаётся на системе |
+| `ECSWorldProfile.system_groups = [...]` | `register_system_groups(world)`: `world.add_system_group(name, hook, hz)` |
+| `ECSSystemGroupConfig.execution_order` | порядок вызовов `add_system_group` |
+| `ECSSystemGroupConfig.enabled` | не объявлять группу; runtime — `world.set_system_group_enabled(name, false)` |
+| `ECSSystemStrategy` + `create_system(ecs, world)` | `register_systems(world)`: `world.add_system(MySystem.new(ecs, deps), run_group)` |
+| `strategy.run_group` | аргумент `run_group` в `add_system` (или `system.run_group`) |
+| `ECSChunkSystemStrategy` (`use_worker_pool`, `parallel_settings`) | поля на `ECSSystemChunkBase` после `new()` |
+| `ECSSystemGroupConfig.ProcessHook` | `ECSSystemScheduler.ProcessHook` |
+| `ECSSystemRunGroups.default_group_configs()` | явные строки `add_system_group` (магии нет) |
+| `world.install_system_schedule(configs)` | удалён; scheduler заполняется через `add_system_group` |
+
+Примечания:
+
+- `world.add_system(system, group)` в необъявленную группу — `push_error`, система не добавляется: группу объявляйте до систем.
+- Enum/const id компонентов переезжают в ваш id-класс (`ExampleComponentIds` вместо `ExampleComponentRegistryStrategy.Component`).
+- Валидация схемы (tag↔component конфликт, lifecycle↔storage) теперь целиком в `ECSManager.register_*`.
+- `is_schema_registered()` guard сохранён: повторный `apply_profile` после `reset_world` не перерегистрирует схему.
+- Fallback `runner.run(delta)` в `ECSWorld._process` удалён: системы, добавленные напрямую через `world.get_system_runner().add_system()` мимо `world.add_system`, больше не выполняются. Канонический путь — `world.add_system` в объявленную группу.
+- `world.run_system_group(group, delta)` — явный override: игнорирует `enabled` и `hz` группы (флаги действуют только на автоматические tick-пути).
+
 ## 2.6.5 — generalized component lifecycle с RID support
 
 Lifecycle contract обобщён: canonical wiring теперь `get_component_lifecycles()`, context type — `ECSComponentLifecycleContext`, а manager принимает `ECSComponentLifecycle`. `ECSNodeLifecycle` остаётся typed convenience adapter для Node-derived storage; добавлен `ECSRIDLifecycle` для `ECSComponent.Type.RID`.

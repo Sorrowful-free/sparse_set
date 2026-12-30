@@ -116,7 +116,7 @@ ecs.register_component(XFORM_ID, ECSComponent.Type.TRANSFORM3D) # Array[Transfor
 
 ## Паттерн: reference-компонент + Resource-сервис
 
-Идея: **ссылка на объект хранится в самом компоненте** (`NODE2D`, `NODE`, `RESOURCE`, `REFCOUNTED`) — это единственный источник правды. Пул/фабрика/navmesh — отдельный **сервис** (`Resource`), передаётся через `@export` в [`ECSSystemStrategy`](config/ecs_system_strategy.gd). Полный lifecycle — [INTENT_PIPELINE.md](INTENT_PIPELINE.md).
+Идея: **ссылка на объект хранится в самом компоненте** (`NODE2D`, `NODE`, `RESOURCE`, `REFCOUNTED`) — это единственный источник правды. Пул/фабрика/navmesh — отдельный **сервис** (`Resource`), передаётся в системы через конструктор из `@export`-полей игрового профиля. Полный lifecycle — [INTENT_PIPELINE.md](INTENT_PIPELINE.md).
 
 ```gdscript
 # addons/pgdecs/ecs/examples/services/ecs_node_pool.gd
@@ -196,28 +196,15 @@ func on_destroy(ctx: ECSComponentLifecycleContext, value: RID) -> void:
 		PhysicsServer2D.free_rid(value)
 ```
 
-Нормальный pipeline — не ручной `ECSManager.register_component`, а profile + `ECSComponentRegistryStrategy` как composition root конкретного world template. Strategy возвращает schema и map lifecycle adapters, уже настроенных pools/dependencies/server configuration:
+Нормальный pipeline — `register_components` игрового профиля как composition root конкретного world template: прямые вызовы `ecs.register_component` с уже настроенными lifecycle adapters из `@export`-полей профиля (pools/dependencies/server configuration):
 
 ```gdscript
-func get_components() -> Dictionary[int, ECSComponent.Type]:
-	return {
-		MyIds.VISUAL_ROOT: ECSComponent.Type.NODE2D,
-		MyIds.BODY: ECSComponent.Type.RID,
-	}
-
-func get_component_lifecycles() -> Dictionary[int, ECSComponentLifecycle]:
-	return {
-		MyIds.VISUAL_ROOT: visual_root_lifecycle,
-		MyIds.BODY: body_lifecycle,
-	}
+func register_components(ecs: ECSManager) -> void:
+	ecs.register_component(MyIds.VISUAL_ROOT, ECSComponent.Type.NODE2D, visual_root_lifecycle)
+	ecs.register_component(MyIds.BODY, ECSComponent.Type.RID, body_lifecycle)
 ```
 
-Низкоуровневый вариант для unit tests/bootstrap/special cases:
-
-```gdscript
-ecs.register_component(VISUAL_ROOT, ECSComponent.Type.NODE2D, visual_root_lifecycle)
-ecs.register_component(BODY, ECSComponent.Type.RID, body_lifecycle)
-```
+Те же прямые вызовы на `ECSManager` — для unit tests/bootstrap/special cases.
 
 Регистрация валидируется через `lifecycle.supports_storage_type(storage_type)`. `ECSNodeLifecycle` принимает Node-derived types (`NODE`, `NODE2D`, `NODE3D`, `ANIMATION_PLAYER`, physics/collision/navigation Node types, `TIMER` и т.д.); `ECSRIDLifecycle` принимает только `RID`. Tags не поддерживаются. Для `RESOURCE`, `PACKED_SCENE`, `REFCOUNTED`, `OBJECT`, value и packed types нет built-in typed lifecycle adapter, но custom `ECSComponentLifecycle` может сознательно поддержать нужный storage type.
 
@@ -231,7 +218,7 @@ ecs.register_component(BODY, ECSComponent.Type.RID, body_lifecycle)
 - Managed value после create считается lifecycle-owned и не должен заменяться generic `set_component`; смена reference/RID — remove + add.
 - Hooks синхронные, main-thread only и не должны выполнять structural ECS mutations.
 
-Convenience Node adapters лежат в examples: `ECSPackedSceneNodeLifecycle` (static scene root), `ECSNodePoolLifecycle` (root из простого `ECSNodePool`), `ECSNodePathLifecycle` (borrowed child resolver). Их wiring показывает `ExampleLifecycleComponentRegistryStrategy`. RID server adapters intentionally game-specific.
+Convenience Node adapters лежат в examples: `ECSPackedSceneNodeLifecycle` (static scene root), `ECSNodePoolLifecycle` (root из простого `ECSNodePool`), `ECSNodePathLifecycle` (borrowed child resolver). Их wiring показывает `ExampleLifecycleWorldProfile`. RID server adapters intentionally game-specific.
 
 ### Когда остаётся intent pipeline
 
